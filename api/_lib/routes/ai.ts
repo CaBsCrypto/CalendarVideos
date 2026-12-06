@@ -50,6 +50,8 @@ Constraints: Professional, insightful, structured. Start with a scroll-stopping 
 Constraints: Content is a Video Script / Outline. Under Title Options, provide 5 highly clickable, high CTR titles based on viral patterns. In the body/script, write a structured outline: Hook, Intro, Main Points (Body), Engagement Trigger (Subscribe/Comment), and Outro (CTA).`,
       tiktok: `Platform: TikTok / Reels / Shorts.
 Constraints: Short-form vertical video outline. Under Title Options, provide 4 catching hooks. In the body, write: First 3 seconds Hook, visual scenes description in brackets, audio/voiceover text, and CTA. Highly energetic!`,
+      instagram: `Platform: Instagram (Feed / Carrusel / Reels).
+Constraints: Visual-first storytelling! Start with a punchy first line before the "...más" fold. Use clean line breaks, short readable paragraphs, a clear save/share CTA, and 5-8 relevant hashtags at the bottom.`,
       blog: `Platform: Long-form Blog/Article.
 Constraints: Comprehensive and perfectly structured. Provide SEO optimized headlines. The body should read like a complete article with clear section headings, engaging introduction, subheaders, and strong conclusion.`
     };
@@ -979,10 +981,14 @@ export const handlePublishContent: Handler = async (req, res) => {
         return;
       }
 
-      const twitterResult = await publishToTwitter(credentials as TwitterCredentials, { text: body || "" });
+      const twitterResult = await publishToTwitter(credentials as TwitterCredentials, {
+        text: body || "",
+        isThread: req.body?.format === "thread",
+      });
       res.json({
         status: "success",
         publicationId: twitterResult.publicationId,
+        url: twitterResult.url,
         details: twitterResult.details,
         timestamp: new Date().toISOString()
       });
@@ -1009,6 +1015,7 @@ export const handlePublishContent: Handler = async (req, res) => {
       res.json({
         status: "success",
         publicationId: linkedinResult.publicationId,
+        url: linkedinResult.url,
         details: linkedinResult.details,
         timestamp: new Date().toISOString()
       });
@@ -1047,6 +1054,7 @@ export const handlePublishContent: Handler = async (req, res) => {
       res.json({
         status: "success",
         publicationId: youtubeResult.publicationId,
+        url: youtubeResult.url,
         details: youtubeResult.details,
         timestamp: new Date().toISOString()
       });
@@ -1078,11 +1086,13 @@ export const handlePublishContent: Handler = async (req, res) => {
         title: req.body?.title || "Video sin título",
         description: body || "",
         videoBytes: tiktokVideoBytes,
+        mimeType: tiktokMimeType || "video/mp4",
         privacyLevel: "SELF_ONLY",
       });
       res.json({
         status: "success",
         publicationId: tiktokResult.publicationId,
+        url: tiktokResult.url,
         details: tiktokResult.details,
         timestamp: new Date().toISOString()
       });
@@ -1118,6 +1128,7 @@ export const handlePublishContent: Handler = async (req, res) => {
       res.json({
         status: "success",
         publicationId: instagramResult.publicationId,
+        url: instagramResult.url,
         details: instagramResult.details,
         timestamp: new Date().toISOString()
       });

@@ -1,4 +1,4 @@
-export type Platform = 'twitter' | 'linkedin' | 'youtube' | 'tiktok' | 'blog';
+export type Platform = 'twitter' | 'linkedin' | 'youtube' | 'tiktok' | 'instagram' | 'blog';
 export type Format = 'thread' | 'script' | 'article' | 'post' | 'meme';
 export type Status = 'idea' | 'researching' | 'drafted' | 'scheduled' | 'published' | 'needs_review';
 
@@ -19,10 +19,13 @@ export interface ContentItem {
   framework: string;
   date: string; // YYYY-MM-DD
   time?: string; // HH:MM
+  timezone?: string; // IANA timezone, e.g. "America/Argentina/Buenos_Aires"
   status: Status;
   body: string;
   imagePrompt?: string;
   imageBytes?: string;
+  videoBytes?: string;
+  videoUrl?: string;
   tips: string[];
   titleOptions: string[];
   isLocked?: boolean;

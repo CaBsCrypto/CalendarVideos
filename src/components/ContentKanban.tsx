@@ -254,6 +254,7 @@ export default function ContentKanban({
       idea: false,
       researching: false,
       drafted: false,
+      needs_review: false,
       scheduled: false,
       published: false
     };
@@ -281,6 +282,7 @@ export default function ContentKanban({
       idea: 6,
       researching: 3,
       drafted: 4,
+      needs_review: 4,
       scheduled: 5,
       published: 8
     };
@@ -330,6 +332,7 @@ export default function ContentKanban({
       case "twitter": return "🐦";
       case "linkedin": return "💼";
       case "tiktok": return "🎵";
+      case "instagram": return "📸";
       case "blog": return "✍️";
       default: return "📄";
     }

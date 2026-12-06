@@ -836,6 +836,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
       case "twitter": return "border-zinc-800 bg-zinc-50 text-zinc-950";
       case "linkedin": return "border-blue-600 bg-blue-50 text-blue-950";
       case "tiktok": return "border-pink-500 bg-pink-50 text-pink-950";
+      case "instagram": return "border-fuchsia-500 bg-fuchsia-50 text-fuchsia-950";
       case "blog": return "border-amber-500 bg-amber-50 text-amber-950";
       default: return "border-zinc-300 bg-zinc-50 text-zinc-950";
     }

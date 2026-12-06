@@ -1,13 +1,13 @@
 /**
- * Publicación real en TikTok mediante TikTok Content Posting API.
- * Requiere un accessToken de TikTok Creator y el clientKey de la app.
+ * Publicación real en TikTok mediante TikTok Content Posting API v2.
+ * Requiere un accessToken OAuth2 con scope `video.publish` o `video.upload`.
  */
 
 const TIKTOK_API_BASE = "https://open.tiktokapis.com/v2";
 
 export interface TikTokCredentials {
   accessToken: string;
-  clientKey: string;
+  clientKey?: string;
 }
 
 export interface PublishResult {
@@ -33,8 +33,8 @@ async function readTikTokError(response: Response): Promise<string> {
 }
 
 /**
- * Inicializa una subida de video a TikTok.
- * Devuelve el upload_url y el publish_id.
+ * Inicializa una subida de video en 1 chunk (FILE_UPLOAD).
+ * TikTok exige que `chunk_size === video_size` cuando `total_chunk_count === 1`.
  */
 async function initVideoUpload(
   credentials: TikTokCredentials,
@@ -45,7 +45,7 @@ async function initVideoUpload(
     disableDuet?: boolean;
     disableComment?: boolean;
     disableStitch?: boolean;
-    videoSize?: number;
+    videoSize: number;
   }
 ): Promise<{ uploadUrl: string; publishId: string }> {
   const url = `${TIKTOK_API_BASE}/post/publish/video/init/`;
@@ -61,8 +61,8 @@ async function initVideoUpload(
     },
     source_info: {
       source: "FILE_UPLOAD",
-      video_size: options.videoSize || 0,
-      chunk_size: 10000000, // 10MB chunks
+      video_size: options.videoSize,
+      chunk_size: options.videoSize,
       total_chunk_count: 1,
     },
   };
@@ -70,8 +70,8 @@ async function initVideoUpload(
   const res = await fetch(url, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${credentials.accessToken}`,
-      "Content-Type": "application/json",
+      Authorization: `Bearer ${credentials.accessToken.trim()}`,
+      "Content-Type": "application/json; charset=UTF-8",
     },
     body: JSON.stringify(body),
   });
@@ -82,6 +82,9 @@ async function initVideoUpload(
   }
 
   const data = await res.json();
+  if (data?.error?.code && data.error.code !== "ok") {
+    throw new Error(`TikTok init error (${data.error.code}): ${data.error.message || "desconocido"}`);
+  }
   const uploadUrl: string = data?.data?.upload_url;
   const publishId: string = data?.data?.publish_id;
   if (!uploadUrl || !publishId) {
@@ -95,17 +98,17 @@ async function initVideoUpload(
  */
 async function uploadVideoToTikTok(
   uploadUrl: string,
-  videoBytes: string
+  buffer: Buffer,
+  mimeType: string
 ): Promise<void> {
-  const buffer = Buffer.from(videoBytes, "base64");
-
   const res = await fetch(uploadUrl, {
     method: "PUT",
     headers: {
-      "Content-Type": "video/mp4",
+      "Content-Type": mimeType,
+      "Content-Length": String(buffer.length),
       "Content-Range": `bytes 0-${buffer.length - 1}/${buffer.length}`,
     },
-    body: buffer,
+    body: new Uint8Array(buffer),
   });
 
   if (!res.ok) {
@@ -115,19 +118,21 @@ async function uploadVideoToTikTok(
 }
 
 /**
- * Consulta el estado de una publicación.
+ * Consulta el estado de una publicación (TikTok Content Posting API v2: POST /status/fetch/).
  */
 export async function checkTikTokPublishStatus(
   credentials: TikTokCredentials,
   publishId: string
 ): Promise<{ status: string; failReason?: string }> {
-  const url = `${TIKTOK_API_BASE}/post/publish/status/${publishId}/`;
+  const url = `${TIKTOK_API_BASE}/post/publish/status/fetch/`;
 
   const res = await fetch(url, {
-    method: "GET",
+    method: "POST",
     headers: {
-      Authorization: `Bearer ${credentials.accessToken}`,
+      Authorization: `Bearer ${credentials.accessToken.trim()}`,
+      "Content-Type": "application/json; charset=UTF-8",
     },
+    body: JSON.stringify({ publish_id: publishId }),
   });
 
   if (!res.ok) {
@@ -144,13 +149,6 @@ export async function checkTikTokPublishStatus(
 
 /**
  * Publica un video en TikTok.
- *
- * @param credentials.accessToken Token de TikTok Creator API
- * @param credentials.clientKey Client Key de la app de TikTok
- * @param options.title Título del video
- * @param options.description Descripción
- * @param options.videoBytes Video en base64 (sin prefijo data:)
- * @param options.privacyLevel PUBLIC_TO_EVERYONE | MUTUAL_FOLLOW_FRIEND | SELF_ONLY
  */
 export async function publishToTikTok(
   credentials: TikTokCredentials,
@@ -158,45 +156,61 @@ export async function publishToTikTok(
     title: string;
     description?: string;
     videoBytes: string;
+    mimeType?: string;
     privacyLevel?: "PUBLIC_TO_EVERYONE" | "MUTUAL_FOLLOW_FRIEND" | "SELF_ONLY";
   }
 ): Promise<PublishResult> {
   if (!credentials?.accessToken?.trim()) {
     throw new Error("Credenciales de TikTok inválidas: falta el accessToken.");
   }
-  if (!credentials?.clientKey?.trim()) {
-    throw new Error("Credenciales de TikTok inválidas: falta el clientKey.");
-  }
 
   const title = (options?.title ?? "").trim();
   if (!title) throw new Error("El título del video no puede estar vacío.");
 
-  const videoBytes = options?.videoBytes?.trim();
-  if (!videoBytes) throw new Error("El video no puede estar vacío.");
+  const rawVideo = options?.videoBytes?.trim() || "";
+  if (!rawVideo) throw new Error("El video no puede estar vacío.");
+  if (/^data:image\//i.test(rawVideo) || /^https?:\/\//i.test(rawVideo)) {
+    throw new Error(
+      "TikTok requiere bytes de video en base64 (video/mp4, video/webm), no una imagen ni una URL."
+    );
+  }
 
-  // Paso 1: inicializar subida
+  const dataUrlMatch = rawVideo.match(/^data:([^;]+);base64,(.+)$/i);
+  const detectedMime = dataUrlMatch?.[1];
+  const cleanBase64 = dataUrlMatch ? dataUrlMatch[2] : rawVideo;
+  const videoBuffer = Buffer.from(cleanBase64, "base64");
+  if (videoBuffer.length === 0) {
+    throw new Error("Los bytes del video en base64 son inválidos o están vacíos.");
+  }
+
+  const mimeType = options?.mimeType || detectedMime || "video/mp4";
+
+  // Paso 1: inicializar subida con tamaño exacto de bytes
   const { uploadUrl, publishId } = await initVideoUpload(credentials, {
     title,
     description: options.description,
     privacyLevel: options.privacyLevel,
-    videoSize: Math.ceil((videoBytes.length * 3) / 4), // base64 → bytes aprox
+    videoSize: videoBuffer.length,
   });
 
-  // Paso 2: subir video
-  await uploadVideoToTikTok(uploadUrl, videoBytes);
+  // Paso 2: subir video binario exacto
+  await uploadVideoToTikTok(uploadUrl, videoBuffer, mimeType);
 
-  // Paso 3: verificar estado (opcional, puede ser async)
-  let status = "SEND_TO_USER_INBOX";
+  // Paso 3: verificar estado (best-effort)
+  let status = "PROCESSING_UPLOAD";
   try {
     const check = await checkTikTokPublishStatus(credentials, publishId);
     status = check.status;
-  } catch {
-    // Si falla el check, asumimos que se envió correctamente
+    if (status === "FAILED") {
+      throw new Error(`TikTok rechazó el procesamiento del video: ${check.failReason || "sin detalle"}`);
+    }
+  } catch (err: any) {
+    if (err?.message?.includes("TikTok rechazó")) throw err;
   }
 
   return {
     publicationId: publishId,
-    url: undefined, // TikTok no devuelve URL directa; el usuario debe revisar su app
-    details: `Video enviado a TikTok con publish_id ${publishId}. Estado: ${status}. Revisa tu app de TikTok para confirmar.`,
+    url: undefined,
+    details: `Video enviado a TikTok con publish_id ${publishId}. Estado: ${status}.`,
   };
 }

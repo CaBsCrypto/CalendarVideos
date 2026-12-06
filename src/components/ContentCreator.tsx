@@ -69,6 +69,12 @@ const PLATFORM_CHECKLISTS: Record<Platform, ChecklistItem[]> = {
     { id: "strong_hook", label: "Gancho auditivo y visual inmediato", description: "Capturar la atención antes del primer segundo" },
     { id: "cta_engage", label: "CTA rápido de compartir/guardar", description: "Incentivar al usuario a guardar el video para consultarlo después" }
   ],
+  instagram: [
+    { id: "visual", label: "Imagen o Reel en URL pública", description: "Contar con recurso visual listo en alta resolución o URL HTTPS pública" },
+    { id: "hashtags", label: "Hashtags relevantes (5-8)", description: "Añadir etiquetas de nicho para impulsar descubrimiento orgánico" },
+    { id: "cta", label: "Llamada a la Acción (Guardar/Compartir)", description: "Incluir un CTA claro para impulsar guardados y envíos por DM" },
+    { id: "formatting", label: "Gancho inicial y saltos de línea", description: "Optimizar la primera frase antes del corte '...más'" }
+  ],
   blog: [
     { id: "h2_h3_structure", label: "Estructura de encabezados H2 / H3", description: "Verificar la jerarquía visual del artículo usando títulos SEO legibles" },
     { id: "newsletter_cta", label: "Llamada de captura de leads/newsletter", description: "Integrar un banner o enlace claro de suscripción al newsletter" },
@@ -4010,6 +4016,13 @@ export default function ContentCreator({
 
                       // Si el usuario está autenticado, el backend resuelve y descifra sus credenciales
                       // directamente desde Neon (sin fallback silencioso a token DEMO).
+                      const mediaPayload: Record<string, string | undefined> = {};
+                      if (platform === "instagram" && imageUrl && /^https?:\/\//i.test(imageUrl)) {
+                        mediaPayload.imageUrl = imageUrl;
+                      } else if ((platform === "youtube" || platform === "tiktok") && activeItem.videoBytes) {
+                        mediaPayload.videoBytes = activeItem.videoBytes;
+                      }
+
                       const response = await apiFetch("/api/publish-content", {
                         method: "POST",
                         body: JSON.stringify({
@@ -4019,13 +4032,14 @@ export default function ContentCreator({
                           platform: platform,
                           format: format,
                           credentials: activeUser ? undefined : (activeAcc?.credentials || null),
-                          accountName: activeAcc?.channelName || undefined
+                          accountName: activeAcc?.channelName || undefined,
+                          ...mediaPayload,
                         })
                       });
                       
                       const resData = await response.json();
                       if (!response.ok) {
-                        throw new Error(resData.message || "Error de red al subir.");
+                        throw new Error(resData.message || resData.error || "Error de red al subir.");
                       }
                       
                       alert(`🚀 ¡Publicado exitosamente! ID de Publicación: ${resData.publicationId}\n\nDetalles: ${resData.details}`);
@@ -4039,9 +4053,10 @@ export default function ContentCreator({
                         message: `Publicación directa exitosa desde el creador de contenido.`,
                         publicationId: resData.publicationId || "API_SUCCESS_OK",
                         technicalDetails: JSON.stringify(resData, null, 2),
-                        accountName: activeAcc?.channelName || "Canal Demo"
+                        accountName: activeAcc?.channelName || "Cuenta Conectada"
                       });
 
+                      const currentFramework = frameworks.find(f => f.id === frameworkId);
                       const updated = {
                         ...activeItem,
                         title,
@@ -4049,12 +4064,15 @@ export default function ContentCreator({
                         platform,
                         format,
                         tone,
-                        framework: frameworkId,
+                        framework: currentFramework ? currentFramework.name : activeItem.framework,
+                        date: selectedDate,
                         body,
+                        imagePrompt,
+                        imageBytes: imageUrl,
+                        tips,
+                        titleOptions,
+                        tags,
                         status: "published" as const,
-                        reachEstimate: Math.floor(Math.random() * 2500) + 500,
-                        likesEstimate: Math.floor(Math.random() * 150) + 12,
-                        sharesEstimate: Math.floor(Math.random() * 30) + 2
                       };
                       onSaveItem(updated);
                       onClose();

@@ -276,8 +276,8 @@ export default function SocialConnections({
     });
   };
 
-  // Immediate Upload executor
-  const handlePublishNow = async (item: ContentItem) => {
+  // Immediate Upload executor (devuelve true si publicó correctamente, false si falló)
+  const handlePublishNow = async (item: ContentItem): Promise<boolean> => {
     const targetPlatform = item.platform;
     const connectedAcc = accounts.find(a => a.platform === targetPlatform && a.isEnabled);
     
@@ -288,6 +288,21 @@ export default function SocialConnections({
     ]);
 
     try {
+      const mediaPayload: Record<string, string | undefined> = {};
+      if (item.platform === "instagram") {
+        if (item.videoUrl && /^https?:\/\//i.test(item.videoUrl)) {
+          mediaPayload.videoUrl = item.videoUrl;
+        } else if (item.imageBytes && /^https?:\/\//i.test(item.imageBytes)) {
+          mediaPayload.imageUrl = item.imageBytes;
+        }
+      } else if (item.platform === "youtube" || item.platform === "tiktok") {
+        if (item.videoBytes) {
+          mediaPayload.videoBytes = item.videoBytes;
+        } else if (item.imageBytes && /^data:video\//i.test(item.imageBytes)) {
+          mediaPayload.videoBytes = item.imageBytes;
+        }
+      }
+
       // 1. Prepare data to send to server API endpoint
       // Si hay sesión Privy, el servidor descifra las credenciales directamente desde Neon.
       const response = await apiFetch("/api/publish-content", {
@@ -300,14 +315,15 @@ export default function SocialConnections({
           format: item.format,
           accountId: connectedAcc?.id || null,
           credentials: currentUser ? undefined : (connectedAcc?.credentials || null),
-          accountName: connectedAcc?.channelName || null
+          accountName: connectedAcc?.channelName || null,
+          ...mediaPayload,
         })
       });
 
       const resData = await response.json();
 
       if (!response.ok) {
-        throw new Error(resData.message || "Error al subir la publicación.");
+        throw new Error(resData.message || resData.error || "Error al subir la publicación.");
       }
 
       // Success publishing!
@@ -336,15 +352,13 @@ export default function SocialConnections({
       });
       setLogRefreshTrigger(prev => prev + 1);
 
-      // Update local item status to "published"
+      // Update local item status to "published" sin pisar estimaciones existentes con datos aleatorios
       const updatedItem: ContentItem = {
         ...item,
         status: "published",
-        reachEstimate: Math.floor(Math.random() * 2500) + 500,
-        likesEstimate: Math.floor(Math.random() * 150) + 12,
-        sharesEstimate: Math.floor(Math.random() * 30) + 2
       };
       onSaveItem(updatedItem);
+      return true;
 
     } catch (err: any) {
       console.error(err);
@@ -369,6 +383,7 @@ export default function SocialConnections({
         accountName: connectedAcc?.channelName || "Canal Activo"
       });
       setLogRefreshTrigger(prev => prev + 1);
+      return false;
 
     } finally {
       setIsPublishingId(null);
@@ -426,12 +441,9 @@ export default function SocialConnections({
         continue;
       }
 
-      try {
-        await handlePublishNow(item);
-        successCount++;
-      } catch (err: any) {
-        failCount++;
-      }
+      const ok = await handlePublishNow(item);
+      if (ok) successCount++;
+      else failCount++;
     }
 
     setIsPublishingAll(false);
@@ -492,12 +504,9 @@ export default function SocialConnections({
         continue;
       }
 
-      try {
-        await handlePublishNow(item);
-        successCount++;
-      } catch (err: any) {
-        failCount++;
-      }
+      const ok = await handlePublishNow(item);
+      if (ok) successCount++;
+      else failCount++;
     }
 
     setIsPublishingSelected(false);
@@ -524,13 +533,13 @@ export default function SocialConnections({
     }
   };
 
-  const getRequiredFields = (plat: string) => {
+  const getRequiredFields = (plat: string): Array<{ key: string; label: string; type: string; desc: string; optional?: boolean }> => {
     switch (plat) {
       case "youtube":
         return [
           { key: "accessToken", label: "Token de Acceso OAuth2", type: "password", desc: "Token con scope youtube.upload (Google Cloud Console)" },
-          { key: "clientId", label: "Client ID (opcional)", type: "text", desc: "Para refrescar tokens automáticamente" },
-          { key: "clientSecret", label: "Client Secret (opcional)", type: "password", desc: "Para refrescar tokens automáticamente" }
+          { key: "clientId", label: "Client ID (opcional)", type: "text", desc: "Para refrescar tokens automáticamente", optional: true },
+          { key: "clientSecret", label: "Client Secret (opcional)", type: "password", desc: "Para refrescar tokens automáticamente", optional: true }
         ];
       case "twitter":
         return [
@@ -547,7 +556,7 @@ export default function SocialConnections({
       case "tiktok":
         return [
           { key: "accessToken", label: "TikTok Creator Access Token", type: "password", desc: "Token con permiso de publicación de videos" },
-          { key: "clientKey", label: "TikTok Client Key", type: "text", desc: "Client Key de tu app en TikTok Developer Portal" }
+          { key: "clientKey", label: "TikTok Client Key (opcional)", type: "text", desc: "Client Key de tu app en TikTok Developer Portal", optional: true }
         ];
       case "instagram":
         return [
@@ -713,7 +722,7 @@ export default function SocialConnections({
                               type="button"
                               onClick={() => handleConnectOAuth(plat)}
                               className="px-3 py-1.5 bg-indigo-650 hover:bg-indigo-750 text-white font-black text-[11px] rounded-xl flex items-center gap-1 transition cursor-pointer shadow-3xs"
-                              title={`Vincular cuenta de ${plat} mediante popup seguro de Firebase Auth`}
+                              title={`OAuth directo para ${plat} próximamente — usa Configuración Manual`}
                             >
                               <Sparkles size={11} className="animate-pulse" />
                               <span>OAuth ⚡</span>
@@ -864,7 +873,7 @@ export default function SocialConnections({
                             </label>
                             <input 
                               type={f.type}
-                              required={!hasSavedServerCreds}
+                              required={!f.optional && !hasSavedServerCreds}
                               value={credInputs[f.key] || ""}
                               onChange={(e) => setCredInputs(prev => ({ ...prev, [f.key]: e.target.value }))}
                               placeholder={
@@ -888,14 +897,34 @@ export default function SocialConnections({
                   <button
                     type="button"
                     onClick={() => {
-                      // Save a simulated connected account for easier immediate playtesting if they don't have keys handy
+                      // Credenciales sandbox completas según plataforma seleccionada
                       const demoName = channelName.trim() || `Demo_${selectedPlatform}_Pro`;
                       setChannelName(demoName);
-                      setCredInputs({
-                        accessToken: "DEMO_TOKEN_ACTIVE_1234567890",
-                        apiKey: "DEMO_API_KEY_987654321",
-                        clientId: "DEMO_CLIENT_ID_XYZ"
-                      });
+                      const demoByPlatform: Record<string, Record<string, string>> = {
+                        twitter: {
+                          apiKey: "DEMO_API_KEY_987654321",
+                          apiSecret: "DEMO_API_SECRET_123456",
+                          accessToken: "DEMO_TOKEN_ACTIVE_1234567890",
+                          tokenSecret: "DEMO_TOKEN_SECRET_654321",
+                        },
+                        linkedin: {
+                          accessToken: "DEMO_TOKEN_ACTIVE_1234567890",
+                          personUrn: "DEMO_PERSON_URN_001",
+                        },
+                        youtube: {
+                          accessToken: "DEMO_TOKEN_ACTIVE_1234567890",
+                          clientId: "DEMO_CLIENT_ID_XYZ",
+                        },
+                        tiktok: {
+                          accessToken: "DEMO_TOKEN_ACTIVE_1234567890",
+                          clientKey: "DEMO_TIKTOK_CLIENT_KEY",
+                        },
+                        instagram: {
+                          accessToken: "DEMO_TOKEN_ACTIVE_1234567890",
+                          instagramAccountId: "17841400000000000",
+                        },
+                      };
+                      setCredInputs(demoByPlatform[selectedPlatform] || { accessToken: "DEMO_TOKEN_ACTIVE_1234567890" });
                       setToast({ message: "✓ Se cargaron credenciales demostrativas de prueba rápida.", type: "info" });
                     }}
                     className="px-3.5 py-2.5 bg-zinc-100 hover:bg-zinc-150 text-zinc-700 border border-zinc-200 rounded-xl text-[11px] font-black cursor-pointer"

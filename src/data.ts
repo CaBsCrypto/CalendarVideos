@@ -47,6 +47,17 @@ export const platforms: PlatformConfig[] = [
     ]
   },
   {
+    id: "instagram",
+    name: "Instagram",
+    color: "bg-gradient-to-r from-purple-600 via-pink-500 to-amber-500 hover:opacity-90 text-white border-pink-600",
+    icon: "Instagram",
+    placeholderIdea: "Ej: Carrusel visual de 5 hábitos clave para organizar tu semana creativa",
+    formats: [
+      { id: "post", name: "Post / Carrusel Feed", description: "Pieza visual con caption estructurado, gancho inicial y llamado a guardar" },
+      { id: "script", name: "Guion de Reel", description: "Video vertical corto enfocado en alcance orgánico y retención visual" }
+    ]
+  },
+  {
     id: "blog",
     name: "Blog Personal",
     color: "bg-amber-600 hover:bg-amber-700 text-white border-amber-800",
