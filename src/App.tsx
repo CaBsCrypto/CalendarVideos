@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { ContentItem, Platform, MediaAsset, Status, ContentChannel, AppNotification } from "./types";
 import { defaultContentItems } from "./data";
 import DashboardStats from "./components/DashboardStats";
@@ -32,7 +32,7 @@ import {
   Share2
 } from "lucide-react";
 
-import { api } from "./api-client";
+import { api, apiFetch, createUniqueId } from "./api-client";
 import type { AppAuthProps } from "./main";
 
 const defaultTeamMembers = [
@@ -74,58 +74,8 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
     localStorage.setItem("planner_team_members", JSON.stringify(teamMembers));
   }, [teamMembers]);
 
-  // Carga inicial desde la nube (Neon) al iniciar sesión.
-  // Estrategia: si la nube está vacía y hay datos locales → subirlos.
-  // Si la nube tiene datos → la nube manda.
-  useEffect(() => {
-    if (!currentUser) return;
-    let cancelled = false;
-
-    (async () => {
-      try {
-        const [remoteItems, remoteAssets, remoteTeam, remoteChannels] = await Promise.all([
-          api.getItems().catch(() => [] as any[]),
-          api.getAssets().catch(() => [] as any[]),
-          api.getTeam().catch(() => [] as string[]),
-          api.getChannels().catch(() => [] as any[]),
-        ]);
-        if (cancelled) return;
-
-        if (remoteItems.length === 0 && items.length > 0) {
-          setToast({
-            message: "☁️ Sincronizando tus publicaciones locales en la base de datos de tu cuenta...",
-            type: "info"
-          });
-          items.forEach((item) => api.saveItem(item).catch(console.error));
-        } else if (remoteItems.length > 0) {
-          setItems(remoteItems.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
-        }
-
-        if (remoteAssets.length === 0 && mediaAssets.length > 0) {
-          mediaAssets.forEach((asset) => api.saveAsset(asset).catch(console.error));
-        } else if (remoteAssets.length > 0) {
-          setMediaAssets(remoteAssets);
-        }
-
-        if (remoteTeam.length > 0) {
-          setTeamMembers(remoteTeam);
-        } else if (teamMembers.length > 0) {
-          teamMembers.forEach((member) => api.addTeamMember(member).catch(console.error));
-        }
-
-        if (remoteChannels.length > 0) {
-          setChannels(remoteChannels);
-        } else if (channels.length > 0) {
-          channels.forEach((chan) => api.saveChannel(chan).catch(console.error));
-        }
-      } catch (error) {
-        console.error("Error sincronizando con la nube:", error);
-      }
-    })();
-
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser]);
+  // Ref para evitar re-sincronizar la misma sesión múltiples veces
+  const syncedUserIdRef = useRef<string | null>(null);
 
   // Today is calculated dynamically based on local user / system date
   const getTodayDateString = () => {
@@ -359,6 +309,134 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
     localStorage.setItem("planner_media_assets", JSON.stringify(mediaAssets));
   }, [mediaAssets]);
 
+  // Carga inicial desde la nube (Neon) al iniciar sesión.
+  // - Usa Promise.allSettled para nunca confundir un error HTTP (401/500/503) con nube vacía.
+  // - Remapea IDs por defecto estáticos (default-*, asset-*, canal-*) a UUIDs únicos por usuario
+  //   antes de subir a Neon, evitando colisiones de PK entre cuentas distintas.
+  useEffect(() => {
+    const uid = currentUser?.uid ?? null;
+    if (!uid) {
+      syncedUserIdRef.current = null;
+      return;
+    }
+    if (syncedUserIdRef.current === uid) return;
+
+    let cancelled = false;
+    const isLegacyStaticId = (id: string) =>
+      /^(default-\d+|asset-\d+|canal-(personal|tech|cocina))$/.test(id);
+
+    (async () => {
+      const [itemsRes, assetsRes, teamRes, channelsRes] = await Promise.allSettled([
+        api.getItems(),
+        api.getAssets(),
+        api.getTeam(),
+        api.getChannels(),
+      ]);
+      if (cancelled) return;
+
+      const anyFailed = [itemsRes, assetsRes, teamRes, channelsRes].some(
+        (r) => r.status === "rejected"
+      );
+      if (anyFailed) {
+        console.error("Error parcial o total sincronizando con la nube:", {
+          items: itemsRes.status === "rejected" ? itemsRes.reason : "ok",
+          assets: assetsRes.status === "rejected" ? assetsRes.reason : "ok",
+          team: teamRes.status === "rejected" ? teamRes.reason : "ok",
+          channels: channelsRes.status === "rejected" ? channelsRes.reason : "ok",
+        });
+        setToast({
+          message: "⚠️ No se pudo completar la sincronización con la nube; tus cambios siguen seguros en modo local.",
+          type: "info",
+        });
+      } else {
+        syncedUserIdRef.current = uid;
+      }
+
+      // Mapa de remapeo para preservar referencias cruzadas (channelId y associatedPostId)
+      const channelIdMap = new Map<string, string>();
+      const itemIdMap = new Map<string, string>();
+
+      // 1) Canales
+      if (channelsRes.status === "fulfilled") {
+        const remoteChannels = channelsRes.value;
+        if (remoteChannels.length > 0) {
+          setChannels(remoteChannels);
+        } else if (channels.length > 0) {
+          const remappedChannels = channels.map((chan) => {
+            if (!isLegacyStaticId(chan.id)) return chan;
+            const newId = createUniqueId("canal");
+            channelIdMap.set(chan.id, newId);
+            return { ...chan, id: newId };
+          });
+          if (channelIdMap.size > 0) {
+            setChannels(remappedChannels);
+            if (channelIdMap.has(activeChannelId)) {
+              setActiveChannelId(channelIdMap.get(activeChannelId)!);
+            }
+          }
+          remappedChannels.forEach((chan) => api.saveChannel(chan).catch(console.error));
+        }
+      }
+
+      // 2) Publicaciones
+      if (itemsRes.status === "fulfilled") {
+        const remoteItems = itemsRes.value;
+        if (remoteItems.length > 0) {
+          setItems(remoteItems.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
+        } else if (items.length > 0) {
+          setToast({
+            message: "☁️ Sincronizando tus publicaciones locales en la base de datos de tu cuenta...",
+            type: "info",
+          });
+          const remappedItems = items.map((item) => {
+            const newId = isLegacyStaticId(item.id) ? createUniqueId("content") : item.id;
+            if (newId !== item.id) itemIdMap.set(item.id, newId);
+            const mappedChannelId = item.channelId && channelIdMap.has(item.channelId)
+              ? channelIdMap.get(item.channelId)
+              : item.channelId;
+            return { ...item, id: newId, channelId: mappedChannelId };
+          });
+          if (itemIdMap.size > 0 || channelIdMap.size > 0) {
+            setItems(remappedItems);
+          }
+          remappedItems.forEach((item) => api.saveItem(item).catch(console.error));
+        }
+      }
+
+      // 3) Galería de medios
+      if (assetsRes.status === "fulfilled") {
+        const remoteAssets = assetsRes.value;
+        if (remoteAssets.length > 0) {
+          setMediaAssets(remoteAssets);
+        } else if (mediaAssets.length > 0) {
+          const remappedAssets = mediaAssets.map((asset) => {
+            const newId = isLegacyStaticId(asset.id) ? createUniqueId("asset") : asset.id;
+            const mappedPostId = asset.associatedPostId && itemIdMap.has(asset.associatedPostId)
+              ? itemIdMap.get(asset.associatedPostId)
+              : asset.associatedPostId;
+            return { ...asset, id: newId, associatedPostId: mappedPostId };
+          });
+          setMediaAssets(remappedAssets);
+          remappedAssets.forEach((asset) => api.saveAsset(asset).catch(console.error));
+        }
+      }
+
+      // 4) Equipo (deduplicado en backend)
+      if (teamRes.status === "fulfilled") {
+        const remoteTeam = teamRes.value;
+        if (remoteTeam.length > 0) {
+          setTeamMembers(remoteTeam);
+        } else if (teamMembers.length > 0) {
+          const uniqueLocalTeam = Array.from(new Set(teamMembers));
+          uniqueLocalTeam.forEach((member) => api.addTeamMember(member).catch(console.error));
+        }
+      }
+    })();
+
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
+
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelColor, setNewChannelColor] = useState("indigo");
   const [newChannelDesc, setNewChannelDesc] = useState("");
@@ -383,9 +461,8 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
     setRecommendationsItems([]);
     setTrendingSourceContext("");
     try {
-      const response = await fetch("/api/recommendations", {
+      const response = await apiFetch("/api/recommendations", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           category: recCategory,
           brandContext: brandContext,
@@ -414,7 +491,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
     e.preventDefault();
     if (!newChannelName.trim()) return;
 
-    const newChanId = `canal-${Date.now()}`;
+    const newChanId = createUniqueId("canal");
     const newChan: ContentChannel = {
       id: newChanId,
       name: newChannelName.trim(),
@@ -509,7 +586,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
         .then(() => {
           // Sync backup version automatically
           try {
-            const versionId = `ver-${Date.now()}`;
+            const versionId = createUniqueId("ver");
             const savedAtStr = new Date().toISOString().replace("T", " ").substring(0, 16);
             const autoVersion = {
               id: versionId,
@@ -644,7 +721,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
     if (mediaAssets.some((a) => a.url === url)) return;
 
     const newAsset: MediaAsset = {
-      id: `asset-${Date.now()}`,
+      id: createUniqueId("asset"),
       url,
       prompt,
       createdAt: new Date().toISOString().split("T")[0]
@@ -677,7 +754,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
       handleSaveItem(updatedOrNewItem);
     } else {
       updatedOrNewItem = {
-        id: `post-${Date.now()}`,
+        id: createUniqueId("post"),
         title: `Nuevo Post inspirado en la Galería`,
         idea: `Idea creada desde imagen reutilizada`,
         platform: "linkedin",

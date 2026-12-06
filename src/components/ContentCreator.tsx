@@ -35,7 +35,7 @@ import {
   Zap
 } from "lucide-react";
 
-import { api } from "../api-client";
+import { api, apiFetch, createUniqueId } from "../api-client";
 import { addPublishingLog } from "./UploadLogViewer";
 
 interface ChecklistItem {
@@ -398,7 +398,7 @@ export default function ContentCreator({
     setVersionFeedback("");
 
     try {
-      const versionId = `ver-${Date.now()}`;
+      const versionId = createUniqueId("ver");
 
       const versionData: ContentVersion = {
         id: versionId,
@@ -702,9 +702,8 @@ export default function ContentCreator({
     const activeFramework = frameworks.find(f => f.id === frameworkId);
 
     try {
-      const response = await fetch("/api/generate-content", {
+      const response = await apiFetch("/api/generate-content", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           idea,
           platform,
@@ -777,9 +776,8 @@ export default function ContentCreator({
         finalPrompt = `${finalPrompt}. Style and lighting keywords: ${styleSuffix}`;
       }
 
-      const response = await fetch("/api/generate-image", {
+      const response = await apiFetch("/api/generate-image", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: finalPrompt, aspectRatio: selectedAspectRatio })
       });
 
@@ -827,9 +825,8 @@ export default function ContentCreator({
 
     try {
       const activeFramework = frameworks.find(f => f.id === frameworkId);
-      const response = await fetch("/api/generate-content", {
+      const response = await apiFetch("/api/generate-content", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           idea: `Refinamiento para: "${body}". \n\nInstrucción de cambio: ${promptModifier}`,
           platform,
@@ -865,11 +862,8 @@ export default function ContentCreator({
     setIsEstimatingKpi(true);
     setKpiError("");
     try {
-      const response = await fetch("/api/estimate-kpis", {
+      const response = await apiFetch("/api/estimate-kpis", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
         body: JSON.stringify({
           body,
           platform,
@@ -914,7 +908,7 @@ export default function ContentCreator({
     // Directly request save in parent tree for immediate reactive update
     const currentFramework = frameworks.find(f => f.id === frameworkId);
     onSaveItem({
-      id: activeItem?.id || `content-${Date.now()}`,
+      id: activeItem?.id || createUniqueId("content"),
       title: title || `Idea para ${platform}`,
       idea,
       platform,
@@ -944,7 +938,7 @@ export default function ContentCreator({
 
     const currentFramework = frameworks.find(f => f.id === frameworkId);
     onSaveItem({
-      id: activeItem?.id || `content-${Date.now()}`,
+      id: activeItem?.id || createUniqueId("content"),
       title: title || `Idea para ${platform}`,
       idea,
       platform,
@@ -1044,9 +1038,8 @@ export default function ContentCreator({
       } else {
         setIsLoadingTagsBeforeSave(true);
         try {
-          const response = await fetch("/api/analyze-keywords", {
+          const response = await apiFetch("/api/analyze-keywords", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ text: body, title }),
           });
           if (response.ok) {
@@ -1106,7 +1099,7 @@ export default function ContentCreator({
     const currentFramework = frameworks.find(f => f.id === frameworkId);
 
     onSaveItem({
-      id: activeItem?.id || `content-${Date.now()}`,
+      id: activeItem?.id || createUniqueId("content"),
       title,
       idea,
       platform,
@@ -1144,9 +1137,8 @@ export default function ContentCreator({
     setIsAnalyzingTone(true);
     setToneAnalysisError(null);
     try {
-      const response = await fetch("/api/analyze-tone", {
+      const response = await apiFetch("/api/analyze-tone", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
       if (!response.ok) {
@@ -1173,9 +1165,8 @@ export default function ContentCreator({
     setIsAnalyzingKeywords(true);
     setKeywordsAnalysisError(null);
     try {
-      const response = await fetch("/api/analyze-keywords", {
+      const response = await apiFetch("/api/analyze-keywords", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, title: currentTitle }),
       });
       if (!response.ok) {
@@ -1211,9 +1202,8 @@ export default function ContentCreator({
     setTransformError("");
 
     try {
-      const response = await fetch("/api/transform-content", {
+      const response = await apiFetch("/api/transform-content", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           currentBody: body,
           currentTitle: title,
@@ -4007,28 +3997,29 @@ export default function ContentCreator({
                   type="button"
                   onClick={async () => {
                     const activeUser = currentUser;
-                    const savedAcc = localStorage.getItem("planner_connected_accounts");
-                    let accountsList = [];
-                    if (savedAcc) {
-                      accountsList = JSON.parse(savedAcc);
+                    let activeAcc: any = null;
+                    if (!activeUser) {
+                      const savedAcc = localStorage.getItem("planner_connected_accounts");
+                      const accountsList = savedAcc ? JSON.parse(savedAcc) : [];
+                      activeAcc = accountsList.find((a: any) => a.platform === platform && a.isEnabled) || null;
                     }
-                    const activeAcc = accountsList.find((a: any) => a.platform === platform && a.isEnabled);
 
                     try {
                       const confirmPub = window.confirm(`¿Quieres iniciar la subida y publicación real en ${platform.toUpperCase()} ahora mismo?`);
                       if (!confirmPub) return;
 
-                      const response = await fetch("/api/publish-content", {
+                      // Si el usuario está autenticado, el backend resuelve y descifra sus credenciales
+                      // directamente desde Neon (sin fallback silencioso a token DEMO).
+                      const response = await apiFetch("/api/publish-content", {
                         method: "POST",
-                        headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
                           itemId: activeItem.id,
                           title: title,
                           body: body,
                           platform: platform,
                           format: format,
-                          credentials: activeAcc?.credentials || { accessToken: "DEMO_TOKEN_ACTIVE_1234567890" },
-                          accountName: activeAcc?.channelName || "Canal Demo"
+                          credentials: activeUser ? undefined : (activeAcc?.credentials || null),
+                          accountName: activeAcc?.channelName || undefined
                         })
                       });
                       

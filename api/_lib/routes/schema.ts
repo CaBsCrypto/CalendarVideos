@@ -1,7 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { sql } from "../db.js";
-
-const CRON_SECRET = process.env.CRON_SECRET;
+import { sql, requireDb } from "../db.js";
 
 // DDL embebida (idempotente). Fuente: db/schema.sql
 const STATEMENTS: string[] = [
@@ -68,6 +66,7 @@ const STATEMENTS: string[] = [
   name    TEXT NOT NULL
 )`,
   `CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members(user_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_user_name ON team_members(user_id, name)`,
   `CREATE TABLE IF NOT EXISTS content_channels (
   id          TEXT PRIMARY KEY,
   user_id     TEXT NOT NULL,
@@ -101,6 +100,7 @@ const STATEMENTS: string[] = [
   account_name      TEXT
 )`,
   `CREATE INDEX IF NOT EXISTS idx_publishing_logs_user ON publishing_logs(user_id)`,
+  `ALTER TABLE content_items ADD COLUMN IF NOT EXISTS time TEXT NOT NULL DEFAULT '10:00'`,
 ];
 
 const EXPECTED_TABLES = [
@@ -114,12 +114,14 @@ const EXPECTED_TABLES = [
 ];
 
 export async function handleRunSchema(req: VercelRequest, res: VercelResponse) {
+  const cronSecret = process.env.CRON_SECRET;
   const auth = req.headers.authorization;
   const token = auth?.startsWith("Bearer ") ? auth.slice(7) : "";
-  if (!CRON_SECRET || token !== CRON_SECRET) {
+  if (!cronSecret || token !== cronSecret) {
     res.status(401).json({ error: "No autorizado" });
     return;
   }
+  if (!requireDb(res)) return;
 
   const results: { index: number; ok: boolean; statement: string; error?: string }[] = [];
   for (let i = 0; i < STATEMENTS.length; i++) {

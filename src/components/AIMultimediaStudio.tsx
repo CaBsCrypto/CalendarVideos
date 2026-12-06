@@ -25,6 +25,7 @@ import {
   Check
 } from "lucide-react";
 import { Platform, Format, ContentItem, MediaAsset, ContentChannel } from "../types";
+import { apiFetch } from "../api-client";
 
 interface AIMultimediaStudioProps {
   onAddMultipleItems: (items: ContentItem[]) => void;
@@ -160,9 +161,8 @@ export default function AIMultimediaStudio({
       reader.onloadend = async () => {
         const base64data = reader.result as string;
         
-        const response = await fetch("/api/transcribe-audio", {
+        const response = await apiFetch("/api/transcribe-audio", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             audioBytes: base64data,
             mimeType: "audio/webm"
@@ -203,9 +203,8 @@ export default function AIMultimediaStudio({
 
     try {
       const todayString = new Date().toISOString().split("T")[0];
-      const response = await fetch("/api/process-voice-command", {
+      const response = await apiFetch("/api/process-voice-command", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           commandText: transcription,
           currentDate: todayString,
@@ -275,9 +274,8 @@ export default function AIMultimediaStudio({
     setGeneratedCampaign([]);
 
     try {
-      const response = await fetch("/api/generate-campaign", {
+      const response = await apiFetch("/api/generate-campaign", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           transcriptionText: transcription,
           campaignTone: campaignTone
@@ -384,9 +382,8 @@ export default function AIMultimediaStudio({
     setGeneratedImageUrl("");
 
     try {
-      const response = await fetch("/api/generate-advanced-image", {
+      const response = await apiFetch("/api/generate-advanced-image", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: imagePrompt.trim(),
           aspectRatio,

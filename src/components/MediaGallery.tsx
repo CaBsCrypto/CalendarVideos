@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { MediaAsset, ContentItem } from "../types";
+import { apiFetch } from "../api-client";
 import { 
   Image as ImageIcon, 
   Trash, 
@@ -67,9 +68,8 @@ export default function MediaGallery({
     setIsGeneratingMemeText(true);
     setMemeTextError(null);
     try {
-      const response = await fetch("/api/generate-meme-text", {
+      const response = await apiFetch("/api/generate-meme-text", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           imagePrompt: memeAsset.prompt,
           customTheme: memeTheme
@@ -156,9 +156,8 @@ export default function MediaGallery({
     setErrorMsg("");
 
     try {
-      const response = await fetch("/api/generate-image", {
+      const response = await apiFetch("/api/generate-image", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: newPrompt })
       });
 

@@ -18,11 +18,18 @@ import { publishToLinkedIn, type LinkedInCredentials } from "../social/linkedin.
 import { publishToYouTube, type YouTubeCredentials } from "../social/youtube.js";
 import { publishToInstagram, type InstagramCredentials } from "../social/instagram.js";
 import { publishToTikTok, type TikTokCredentials } from "../social/tiktok.js";
+import { getUserId, isPrivyConfigured, resolveAiAccess } from "../auth.js";
+import { dbAvailable, sql } from "../db.js";
+import { decryptCredentials } from "../crypto.js";
+import { enforceRateLimit, getClientIp } from "../rate-limit.js";
 
 type Handler = (req: VercelRequest, res: VercelResponse) => Promise<void>;
 
 // ── GENERATE CONTENT DRAFT ──
 export const handleGenerateContent: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { idea, platform, format, tone, framework, customInstructions } = req.body || {};
 
   if (!idea) {
@@ -31,6 +38,9 @@ export const handleGenerateContent: Handler = async (req, res) => {
   }
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para IA en la nube (usando motor local).");
+    }
     const platformGuides: Record<string, string> = {
       twitter: `Platform: Twitter (X).
 Constraints: Short & punchy! For 'post', keep under 280 chars, with 1-2 powerful hashtags. For 'thread', write a compelling 4-7 post thread. Provide exactly the thread items formatted clearly (with '[1/X]' or numbers). Use hooks that make people stop scrolling.`,
@@ -150,6 +160,9 @@ Responde con un JSON con las claves: titleOptions (array de strings), body (stri
 
 // ── ANALYZE DRAFT TONE ──
 export const handleAnalyzeTone: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { text } = req.body || {};
 
   if (!text || !text.trim()) {
@@ -163,6 +176,9 @@ export const handleAnalyzeTone: Handler = async (req, res) => {
   }
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para IA en la nube (usando heurística local).");
+    }
     const systemInstruction = `Eres un lingüista y estratega de contenido premium experto en analizar el tono y sentimiento de textos de marketing o redes sociales.
 Analiza el borrador provisto y clasifícalo en uno de estos tonos principales dominantes:
 - "Optimista" (si promueve positividad, crecimiento, entusiasmo, esperanza o motivación)
@@ -221,6 +237,9 @@ Debes responder estrictamente en formato JSON con las claves: tone (string), con
 
 // ── ANALYZE KEYWORDS & SEO TAGS ──
 export const handleAnalyzeKeywords: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { text, title } = req.body || {};
   const combinedText = [title, text].filter(Boolean).join("\n\n");
 
@@ -263,6 +282,9 @@ export const handleAnalyzeKeywords: Handler = async (req, res) => {
     .slice(0, 8);
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para IA en la nube (usando extractor local).");
+    }
     const systemInstruction = `Eres un estratega experto de marketing digital, SEO de contenidos y especialista en crecimiento orgánico en redes sociales (LinkedIn, Twitter/X, Instagram, Blogs).
 Tu tarea es analizar el título y borrador provisto para extraer palabras clave significativas de alto rendimiento y sugerir etiquetas de alto impacto:
 1. Extrae las palabras clave más significativas que representen el núcleo temático del contenido del título y del cuerpo.
@@ -313,9 +335,15 @@ Debes responder estrictamente en formato JSON con las claves: frequentKeywords (
 
 // ── GENERATE MEME CAPTIONS ──
 export const handleGenerateMemeText: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { imagePrompt, customTheme } = req.body || {};
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para IA en la nube (usando memes locales).");
+    }
     const systemInstruction = `Eres un redactor creativo, humorista digital y creador de memes virales experto en Internet.
 Tu tarea es proponer ideas súper divertidas, sarcásticas y ultra-relatables para memes basadas en la descripción de una imagen o un tema indicado por el usuario.
 Debes proveer exactamente un par de textos para cada opción de meme: un "topText" (texto superior, que establece la premisa) y un "bottomText" (texto inferior, que da el golpe de gracia o punchline).
@@ -363,6 +391,9 @@ IMPORTANTE: Devuelve la respuesta en español estrictamente en formato JSON con 
 
 // ── GENERATE IMAGE (básico) ──
 export const handleGenerateImage: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { prompt, aspectRatio } = req.body || {};
   if (!prompt) {
     res.status(400).json({ error: "El campo 'prompt' es obligatorio." });
@@ -370,6 +401,9 @@ export const handleGenerateImage: Handler = async (req, res) => {
   }
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para generación de imágenes con IA (usando SVG local).");
+    }
     const imageUrl = await generateImage({ prompt, aspectRatio: aspectRatio || "1:1" });
     res.json({ imageUrl });
   } catch (error: any) {
@@ -381,6 +415,9 @@ export const handleGenerateImage: Handler = async (req, res) => {
 
 // ── GENERATE ADVANCED IMAGE / EDICIÓN ──
 export const handleGenerateAdvancedImage: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { prompt, aspectRatio, inputImage, inputMimeType } = req.body || {};
   if (!prompt) {
     res.status(400).json({ error: "El campo 'prompt' es obligatorio." });
@@ -388,6 +425,9 @@ export const handleGenerateAdvancedImage: Handler = async (req, res) => {
   }
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para edición avanzada con IA (usando SVG local).");
+    }
     const cleanBase64 = inputImage
       ? inputImage.replace(/^data:image\/[\w+.-]+;base64,/, "")
       : undefined;
@@ -408,6 +448,9 @@ export const handleGenerateAdvancedImage: Handler = async (req, res) => {
 
 // ── TRANSCRIBE AUDIO (Whisper vía Groq) ──
 export const handleTranscribeAudio: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { audioBytes, mimeType } = req.body || {};
   if (!audioBytes) {
     res.status(400).json({ error: "El campo 'audioBytes' es obligatorio (base64)." });
@@ -416,6 +459,11 @@ export const handleTranscribeAudio: Handler = async (req, res) => {
 
   if (!process.env.GROQ_API_KEY) {
     res.status(503).json({ error: "Transcripción por voz no disponible: GROQ_API_KEY no está configurada en el servidor." });
+    return;
+  }
+
+  if (!access.useExternalAi) {
+    res.status(401).json({ error: "Inicia sesión para utilizar la transcripción por voz con Whisper." });
     return;
   }
 
@@ -430,6 +478,9 @@ export const handleTranscribeAudio: Handler = async (req, res) => {
 
 // ── PROCESS VOICE COMMAND ──
 export const handleProcessVoiceCommand: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { commandText, currentDate, tone } = req.body || {};
   if (!commandText || !commandText.trim()) {
     res.status(400).json({ error: "El comando de voz no puede estar vacío." });
@@ -437,6 +488,9 @@ export const handleProcessVoiceCommand: Handler = async (req, res) => {
   }
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para IA en la nube (usando fallback local).");
+    }
     const systemInstruction = `Eres un asistente de programación y creador de contenidos por voz experto.
 Tu objetivo es analizar un comando de voz transcrito del usuario (ej: "Programa un post de LinkedIn sobre IA para el próximo miércoles a las 10am") junto con la fecha actual del sistema, extraer los parámetros de programación y redactar el contenido adaptado correspondientemente.
 
@@ -487,6 +541,9 @@ Tono preferido (opcional): ${tone || "Profesional e Inspirador"}
 
 // ── GENERATE CAMPAIGN (serie semanal desde brainstorm) ──
 export const handleGenerateCampaign: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { transcriptionText, campaignTone } = req.body || {};
   if (!transcriptionText || !transcriptionText.trim()) {
     res.status(400).json({ error: "El texto de dictado transcrito no puede estar vacío." });
@@ -494,6 +551,9 @@ export const handleGenerateCampaign: Handler = async (req, res) => {
   }
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para IA en la nube (usando campaña local).");
+    }
     const systemInstruction = `Eres un estratega de marketing digital de altísimo nivel.
 Tu tarea es tomar una idea espontánea o un monólogo hablado del usuario (el cual ha sido transcrito) y transformarlo de manera estructurada en una CAMPAÑA O SERIE DE PUBLICACIONES distribuidas a lo largo de los días de la semana en un calendario.
 Debes diseñar entre 2 y 4 publicaciones separadas y complementarias, aportando valor en cada una.
@@ -553,6 +613,9 @@ Genera una campaña secuencial y coherente.
 
 // ── TRANSFORM CONTENT A OTRA PLATAFORMA/FORMATO ──
 export const handleTransformContent: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { currentBody, currentTitle, targetPlatform, targetFormat, tone } = req.body || {};
 
   if (!currentBody || !currentBody.trim()) {
@@ -561,6 +624,9 @@ export const handleTransformContent: Handler = async (req, res) => {
   }
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para IA en la nube (usando transformador local).");
+    }
     const systemInstruction = `Eres un redactor premium y estratega de contenido estrella nivel experto.
 Tu tarea es tomar una publicación o borrador actual (escrito para una plataforma o formato inicial) y TRANSFORMARLO de manera óptima para una nueva plataforma y formato.
 Debes adaptar el estilo, enfoque, longitud, ganchos y modismos de forma sumamente orgánica y humana, preservando el fondo conceptual pero adaptándose perfectamente a la psicología de consumo del nuevo canal.
@@ -625,10 +691,16 @@ Tono de voz preferido: "${tone || 'Alineado al canal'}"
 
 // ── TRENDS & HASHTAGS (Perplexity Sonar con búsqueda web) ──
 export const handleTrends: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { category } = req.body || {};
   const activeCategory = category || "General";
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para búsqueda web en vivo (usando tendencias locales).");
+    }
     const systemInstruction = `Eres un sabio analista de tendencias, estratega digital y 'coolhunter' del ecosistema tech.
 Tu misión consiste en realizar búsquedas y reportar los temas de tendencia actuales, hashtags populares y debates calientes en Twitter (X) y LinkedIn hoy en día.
 Enfócate en el área temática específica: "${activeCategory}".
@@ -670,6 +742,9 @@ Propón ideas de publicaciones concretas y súper accionables para cada tendenci
 
 // ── RECOMMEND CONTENT IDEAS ──
 export const handleRecommendations: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { category, brandContext, currentItems } = req.body || {};
   const activeCategory = category || "General";
   const trainingContext = brandContext || "";
@@ -702,6 +777,9 @@ export const handleRecommendations: Handler = async (req, res) => {
   ];
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para recomendaciones en vivo (usando sugerencias locales).");
+    }
     const systemInstruction = `Eres un sabio asesor de estrategia de contenidos de nivel de élite.
 Tu misión consiste en estudiar el nicho del usuario, sus publicaciones programadas vigentes en su agenda y los últimos acontecimientos globales en tiempo real.
 Diseña 3 propuestas concretas, sumamente atractivas e innovadoras que eviten saturar los canales de tus usuarios, amplíen su marca personal y aprovechen temas de conversación candentes de forma elegante.
@@ -748,6 +826,9 @@ Crea 3 recomendaciones de contenido frescas, audaces y oportunas en base a dicho
 
 // ── ESTIMATE CONTENT PERFORMANCE (KPIs) ──
 export const handleEstimateKpis: Handler = async (req, res) => {
+  const access = await resolveAiAccess(req, res);
+  if (!access.allowed) return;
+
   const { body, platform, format, tone } = req.body || {};
 
   if (!body || !body.trim()) {
@@ -780,6 +861,9 @@ export const handleEstimateKpis: Handler = async (req, res) => {
   };
 
   try {
+    if (!access.useExternalAi) {
+      throw new Error("Sesión requerida para estimación con IA (usando cálculo local).");
+    }
     const systemInstruction = `Eres un motor avanzado de inteligencia de datos y análisis de algoritmos de distribución de redes sociales.
 Analiza el borrador del usuario, la plataforma ("${platform}"), el formato ("${format}") y el tono de voz ("${tone}").
 Calcula estimaciones y proyecciones realistas del rendimiento orgánico de la publicación. Las métricas deben fluctuar entre valores plausibles basados en estándares de la industria para creadores individuales de programación, negocios o tecnología (desde pequeñas cuentas hasta medianas, e.g. alcance entre 500 y 50,000 según la calidad del gancho).
@@ -805,15 +889,72 @@ Tono de voz: ${tone}
   }
 };
 
-// ── PUBLISH CONTENT TO SOCIAL MEDIA (estructura / mock) ──
+// ── PUBLISH CONTENT TO SOCIAL MEDIA ──
 export const handlePublishContent: Handler = async (req, res) => {
-  const { itemId, body, platform, credentials, accountName } = req.body || {};
+  const userId = await getUserId(req);
+  const rateOk = enforceRateLimit(req, res, {
+    scope: userId ? "publish-user" : "publish-anon",
+    identifier: userId || getClientIp(req),
+    limit: userId ? 30 : 10,
+    windowMs: 60_000,
+  });
+  if (!rateOk) return;
+
+  const { itemId, body, platform, accountId } = req.body || {};
+  let credentials: Record<string, any> | null = req.body?.credentials || null;
+  let accountName: string | null = req.body?.accountName || null;
+
   if (!body) {
     res.status(400).json({ error: "El cuerpo del contenido es obligatorio para publicar." });
     return;
   }
+  if (!platform) {
+    res.status(400).json({ error: "El campo 'platform' es obligatorio para publicar." });
+    return;
+  }
 
-  console.log(`[API] Attempting to publish post ID: ${itemId} to platform: ${platform}...`);
+  // Si el usuario está autenticado y no envía credenciales explícitas, las cargamos y
+  // desciframos directamente desde Neon en el servidor (nunca viajan en claro al navegador).
+  const hasInlineCreds = Boolean(credentials && Object.keys(credentials).length > 0);
+  if (userId && !hasInlineCreds && dbAvailable()) {
+    try {
+      const accountRows = accountId
+        ? await sql`
+            SELECT * FROM connected_accounts
+            WHERE id = ${accountId} AND user_id = ${userId} AND is_enabled = true
+            LIMIT 1`
+        : await sql`
+            SELECT * FROM connected_accounts
+            WHERE user_id = ${userId} AND platform = ${platform} AND is_enabled = true
+            LIMIT 1`;
+      if (accountRows[0]) {
+        credentials = decryptCredentials(accountRows[0].credentials);
+        accountName = accountName || accountRows[0].channel_name || null;
+      }
+    } catch (err: any) {
+      res.status(500).json({
+        status: "error",
+        message: "Error cargando credenciales del servidor: " + err.message,
+      });
+      return;
+    }
+  }
+
+  // Seguridad: sin sesión Privy válida, solo se permiten tokens sandbox DEMO_
+  // cuando Privy está configurado en el servidor.
+  const isDemoRequest = Boolean(
+    credentials &&
+    Object.values(credentials).some((v) => typeof v === "string" && v.includes("DEMO_"))
+  );
+  if (!userId && isPrivyConfigured() && !isDemoRequest) {
+    res.status(401).json({
+      status: "error",
+      message: "Debes iniciar sesión para publicar con credenciales reales en redes sociales.",
+    });
+    return;
+  }
+
+  console.log(`[API] Attempting to publish post ID: ${itemId} to platform: ${platform} (authed=${Boolean(userId)})...`);
 
   try {
     if (!credentials || Object.keys(credentials).length === 0) {

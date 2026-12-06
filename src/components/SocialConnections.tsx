@@ -26,7 +26,7 @@ import {
   Activity,
   CloudUpload
 } from "lucide-react";
-import { api } from "../api-client";
+import { api, apiFetch, createUniqueId } from "../api-client";
 import UploadLogViewer, { addPublishingLog } from "./UploadLogViewer";
 
 interface SocialConnectionsProps {
@@ -45,6 +45,10 @@ export interface ConnectedAccount {
   isEnabled: boolean;
   userId: string;
   credentials: Record<string, string>;
+  hasCredentials?: boolean;
+  credentialKeys?: string[];
+  credentialsPreview?: Record<string, string>;
+  isDemo?: boolean;
 }
 
 export default function SocialConnections({
@@ -58,6 +62,7 @@ export default function SocialConnections({
   const [selectedPlatform, setSelectedPlatform] = useState<'twitter' | 'linkedin' | 'youtube' | 'tiktok' | 'instagram' | null>(null);
   
   // Form states for manual credentials entry
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [channelName, setChannelName] = useState("");
   const [credInputs, setCredInputs] = useState<Record<string, string>>({});
   const [showConfigHelp, setShowConfigHelp] = useState(false);
@@ -146,38 +151,84 @@ export default function SocialConnections({
       return;
     }
 
+    const existingForPlatform = accounts.filter(a => a.platform === selectedPlatform);
+    const existingEditing = editingAccountId
+      ? accounts.find(a => a.id === editingAccountId)
+      : existingForPlatform[0];
+
+    const cleanedCreds: Record<string, string> = {};
+    for (const [k, v] of Object.entries(credInputs)) {
+      if (typeof v === "string" && v.trim()) cleanedCreds[k] = v.trim();
+    }
+
+    const accountId = existingEditing?.id || createUniqueId(`acc-${selectedPlatform}`);
     const newAcc: ConnectedAccount = {
-      id: `acc-${selectedPlatform}-${Date.now()}`,
+      id: accountId,
       platform: selectedPlatform,
-      channelName: channelName,
-      connectedAt: new Date().toLocaleDateString("es-ES", {
+      channelName: channelName.trim(),
+      connectedAt: existingEditing?.connectedAt || new Date().toLocaleDateString("es-ES", {
         year: "numeric",
         month: "short",
         day: "numeric",
         hour: "2-digit",
         minute: "2-digit"
       }),
-      isEnabled: true,
+      isEnabled: existingEditing?.isEnabled ?? true,
       userId: currentUser?.uid || "guest-user",
-      credentials: credInputs
+      credentials: cleanedCreds
     };
 
-    const updated = [...accounts.filter(a => a.platform !== selectedPlatform), newAcc];
-    await saveAccountsState(updated);
-    
+    if (currentUser) {
+      try {
+        // Eliminar posibles cuentas duplicadas antiguas de la misma plataforma en Neon
+        const staleAccounts = existingForPlatform.filter(a => a.id !== accountId);
+        for (const oldAcc of staleAccounts) {
+          await api.deleteAccount(oldAcc.id).catch(console.error);
+        }
+        const saved = await api.saveAccount(newAcc);
+        const persistedAcc: ConnectedAccount = saved?.account || {
+          ...newAcc,
+          credentials: {},
+          hasCredentials: Object.keys(cleanedCreds).length > 0 || Boolean(existingEditing?.hasCredentials),
+        };
+        setAccounts(prev => [...prev.filter(a => a.platform !== selectedPlatform), persistedAcc]);
+      } catch (err: any) {
+        console.error("Error guardando cuenta conectada:", err);
+        setToast({
+          message: `⚠️ No se pudo guardar la cuenta en la nube: ${err.message}`,
+          type: "info"
+        });
+        return;
+      }
+    } else {
+      const mergedLocalCreds = Object.keys(cleanedCreds).length > 0
+        ? cleanedCreds
+        : (existingEditing?.credentials || {});
+      const localAcc: ConnectedAccount = {
+        ...newAcc,
+        credentials: mergedLocalCreds,
+        hasCredentials: Object.keys(mergedLocalCreds).length > 0,
+      };
+      const updated = [...accounts.filter(a => a.platform !== selectedPlatform), localAcc];
+      await saveAccountsState(updated);
+    }
+
     setToast({
-      message: `🎉 ¡Cuenta de ${selectedPlatform.toUpperCase()} (${channelName}) conectada correctamente!`,
+      message: `🎉 ¡Cuenta de ${selectedPlatform.toUpperCase()} (${channelName.trim()}) conectada correctamente!`,
       type: "success"
     });
 
     setServerLogs(prev => [
       ...prev,
-      `[AUTH] Connected channel '${channelName}' for platform ${selectedPlatform.toUpperCase()}.`,
-      `[AUTH] API keys and Access Tokens encrypted & securely saved.`
+      `[AUTH] Connected channel '${channelName.trim()}' for platform ${selectedPlatform.toUpperCase()}.`,
+      currentUser
+        ? `[AUTH] API keys & tokens encrypted (AES-256-GCM) and stored server-side.`
+        : `[AUTH] API keys saved in local guest session.`
     ]);
 
     // Reset Form
     setSelectedPlatform(null);
+    setEditingAccountId(null);
     setChannelName("");
     setCredInputs({});
   };
@@ -206,8 +257,19 @@ export default function SocialConnections({
   };
 
   const handleToggleAccount = async (id: string) => {
-    const updated = accounts.map(a => a.id === id ? { ...a, isEnabled: !a.isEnabled } : a);
-    await saveAccountsState(updated);
+    const target = accounts.find(a => a.id === id);
+    if (!target) return;
+    const toggled: ConnectedAccount = { ...target, isEnabled: !target.isEnabled };
+    const updated = accounts.map(a => a.id === id ? toggled : a);
+    setAccounts(updated);
+
+    if (!currentUser) {
+      localStorage.setItem("planner_connected_accounts", JSON.stringify(updated));
+    } else {
+      // Enviar credentials vacío para que el servidor conserve los secretos cifrados existentes
+      await api.saveAccount({ ...toggled, credentials: {} }).catch(console.error);
+    }
+
     setToast({
       message: "✓ Configuración de estado actualizada con éxito.",
       type: "success"
@@ -227,16 +289,17 @@ export default function SocialConnections({
 
     try {
       // 1. Prepare data to send to server API endpoint
-      const response = await fetch("/api/publish-content", {
+      // Si hay sesión Privy, el servidor descifra las credenciales directamente desde Neon.
+      const response = await apiFetch("/api/publish-content", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           itemId: item.id,
           title: item.title,
           body: item.body,
           platform: item.platform,
           format: item.format,
-          credentials: connectedAcc?.credentials || null,
+          accountId: connectedAcc?.id || null,
+          credentials: currentUser ? undefined : (connectedAcc?.credentials || null),
           accountName: connectedAcc?.channelName || null
         })
       });
@@ -625,8 +688,10 @@ export default function SocialConnections({
                               type="button"
                               onClick={() => {
                                 setSelectedPlatform(plat);
+                                setEditingAccountId(conn.id);
                                 setChannelName(conn.channelName);
-                                setCredInputs(conn.credentials);
+                                // En modo nube los secretos están cifrados en servidor: dejamos inputs vacíos para rotarlos solo si el usuario escribe nuevos valores
+                                setCredInputs(currentUser ? {} : (conn.credentials || {}));
                               }}
                               className="p-1.5 hover:bg-zinc-150 border border-zinc-200 text-zinc-600 hover:text-zinc-900 rounded-lg transition cursor-pointer"
                               title="Configurar credenciales"
@@ -658,6 +723,7 @@ export default function SocialConnections({
                               type="button"
                               onClick={() => {
                                 setSelectedPlatform(plat);
+                                setEditingAccountId(null);
                                 setChannelName("");
                                 setCredInputs({});
                               }}
@@ -688,7 +754,10 @@ export default function SocialConnections({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSelectedPlatform(null)}
+                  onClick={() => {
+                    setSelectedPlatform(null);
+                    setEditingAccountId(null);
+                  }}
                   className="text-zinc-400 hover:text-zinc-700 font-bold text-sm"
                 >
                   Cancelar &times;
@@ -776,24 +845,42 @@ export default function SocialConnections({
                   )}
 
                   <div className="flex flex-col gap-3">
-                    {getRequiredFields(selectedPlatform).map((f) => (
-                      <div key={f.key}>
-                        <label className="block text-[10.5px] font-extrabold text-zinc-650 mb-1">
-                          {f.label}
-                        </label>
-                        <input 
-                          type={f.type}
-                          required
-                          value={credInputs[f.key] || ""}
-                          onChange={(e) => setCredInputs(prev => ({ ...prev, [f.key]: e.target.value }))}
-                          placeholder={`Introduce el valor de ${f.key}...`}
-                          className="w-full text-xs font-mono bg-zinc-50 border border-zinc-250 rounded-xl px-3 py-2.5 focus:bg-white focus:ring-1 focus:ring-indigo-500 focus:outline-none transition shadow-3xs"
-                        />
-                        <span className="text-[9.5px] text-zinc-400 mt-1 font-medium block">
-                          {f.desc}
-                        </span>
-                      </div>
-                    ))}
+                    {(() => {
+                      const editingAcc = editingAccountId
+                        ? accounts.find(a => a.id === editingAccountId)
+                        : accounts.find(a => a.platform === selectedPlatform);
+                      const hasSavedServerCreds = Boolean(currentUser && editingAcc?.hasCredentials);
+                      return getRequiredFields(selectedPlatform).map((f) => {
+                        const maskedHint = editingAcc?.credentialsPreview?.[f.key];
+                        return (
+                          <div key={f.key}>
+                            <label className="block text-[10.5px] font-extrabold text-zinc-650 mb-1">
+                              {f.label}
+                              {hasSavedServerCreds && maskedHint && (
+                                <span className="ml-2 font-mono text-[9.5px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                  Guardado ({maskedHint})
+                                </span>
+                              )}
+                            </label>
+                            <input 
+                              type={f.type}
+                              required={!hasSavedServerCreds}
+                              value={credInputs[f.key] || ""}
+                              onChange={(e) => setCredInputs(prev => ({ ...prev, [f.key]: e.target.value }))}
+                              placeholder={
+                                hasSavedServerCreds
+                                  ? `Deja vacío para conservar el valor cifrado actual (${maskedHint || "••••"})...`
+                                  : `Introduce el valor de ${f.key}...`
+                              }
+                              className="w-full text-xs font-mono bg-zinc-50 border border-zinc-250 rounded-xl px-3 py-2.5 focus:bg-white focus:ring-1 focus:ring-indigo-500 focus:outline-none transition shadow-3xs"
+                            />
+                            <span className="text-[9.5px] text-zinc-400 mt-1 font-medium block">
+                              {f.desc}
+                            </span>
+                          </div>
+                        );
+                      });
+                    })()}
                   </div>
                 </div>
 

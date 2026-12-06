@@ -1,4 +1,4 @@
-import { StrictMode, useEffect } from 'react';
+import { StrictMode, useLayoutEffect, useMemo, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { PrivyProvider, usePrivy } from '@privy-io/react-auth';
 import App from './App.tsx';
@@ -21,27 +21,43 @@ export interface AppAuthProps {
 
 /**
  * Puente Privy → forma de usuario que espera la app (antes Firebase User).
- * Registra el getAccessToken para que api-client firme las peticiones.
+ * Registra el getAccessToken antes de que corran los useEffect hijos
+ * (síncrono en render + useLayoutEffect para sobrevivir a React StrictMode).
  */
 function PrivyShell() {
   const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
+  const tokenGetterRef = useRef(getAccessToken);
+  tokenGetterRef.current = getAccessToken;
 
-  useEffect(() => {
-    setTokenGetter(getAccessToken);
+  const stableTokenGetter = useMemo(
+    () => () => tokenGetterRef.current(),
+    []
+  );
+
+  // Registro síncrono para el primer render antes de que monten los hijos
+  setTokenGetter(stableTokenGetter);
+
+  // useLayoutEffect garantiza el registro antes de cualquier useEffect hijo,
+  // incluso tras el doble ciclo de montaje de StrictMode.
+  useLayoutEffect(() => {
+    setTokenGetter(stableTokenGetter);
     return () => setTokenGetter(null);
-  }, [getAccessToken]);
+  }, [stableTokenGetter]);
 
-  const currentUser: CompatUser | null = authenticated && user
-    ? {
-        uid: user.id,
-        displayName:
-          user.google?.name ||
-          user.email?.address?.split('@')[0] ||
-          null,
-        email: user.email?.address || user.google?.email || null,
-        photoURL: null,
-      }
-    : null;
+  const userId = authenticated ? user?.id ?? null : null;
+  const googleName = user?.google?.name ?? null;
+  const googleEmail = user?.google?.email ?? null;
+  const emailAddr = user?.email?.address ?? null;
+
+  const currentUser = useMemo<CompatUser | null>(() => {
+    if (!userId) return null;
+    return {
+      uid: userId,
+      displayName: googleName || emailAddr?.split('@')[0] || null,
+      email: emailAddr || googleEmail || null,
+      photoURL: null,
+    };
+  }, [userId, googleName, googleEmail, emailAddr]);
 
   return (
     <App

@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS team_members (
   name    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_team_members_user_name ON team_members(user_id, name);
 
 -- Canales de contenido (antes: "contentChannels")
 CREATE TABLE IF NOT EXISTS content_channels (

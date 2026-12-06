@@ -1,8 +1,8 @@
 /**
  * Cliente de datos del frontend → API serverless (Neon via /api/*).
  * Adjunta automáticamente el access token de Privy si hay sesión.
- * Si no hay sesión, las llamadas fallan con 401 y la app sigue
- * funcionando en modo local (localStorage), igual que antes.
+ * Si no hay sesión, las llamadas de datos fallan con 401 y la app sigue
+ * funcionando en modo local (localStorage).
  */
 
 let tokenGetter: (() => Promise<string | null>) | null = null;
@@ -12,7 +12,19 @@ export function setTokenGetter(fn: (() => Promise<string | null>) | null) {
   tokenGetter = fn;
 }
 
-async function authedFetch<T = any>(url: string, options: RequestInit = {}): Promise<T> {
+/** Genera IDs únicos por usuario/sesión para evitar colisiones de PK en Neon. */
+export function createUniqueId(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * fetch() autenticado contra /api/*.
+ * Adjunta Content-Type: application/json y Authorization: Bearer <privyToken> si hay sesión.
+ */
+export async function apiFetch(url: string, options: RequestInit = {}): Promise<Response> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(options.headers as Record<string, string> || {}),
@@ -23,11 +35,15 @@ async function authedFetch<T = any>(url: string, options: RequestInit = {}): Pro
       const token = await tokenGetter();
       if (token) headers["Authorization"] = `Bearer ${token}`;
     } catch {
-      // sin token → seguirá en modo local
+      // sin token → el backend aplicará la política de sesión/fallback
     }
   }
 
-  const res = await fetch(url, { ...options, headers });
+  return fetch(url, { ...options, headers });
+}
+
+async function authedFetch<T = any>(url: string, options: RequestInit = {}): Promise<T> {
+  const res = await apiFetch(url, options);
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
     throw new Error(`${res.status} ${detail.slice(0, 200)}`);

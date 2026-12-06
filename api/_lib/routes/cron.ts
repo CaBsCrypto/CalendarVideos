@@ -1,20 +1,21 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { sql } from "../db.js";
+import { sql, requireDb } from "../db.js";
+import { decryptCredentials } from "../crypto.js";
 import { publishToTwitter, type TwitterCredentials } from "../social/twitter.js";
 import { publishToLinkedIn, type LinkedInCredentials } from "../social/linkedin.js";
 import { publishToYouTube, type YouTubeCredentials } from "../social/youtube.js";
 import { publishToInstagram, type InstagramCredentials } from "../social/instagram.js";
 import { publishToTikTok, type TikTokCredentials } from "../social/tiktok.js";
 
-const CRON_SECRET = process.env.CRON_SECRET;
-
 export async function handleCronPublishDue(req: VercelRequest, res: VercelResponse) {
+  const cronSecret = process.env.CRON_SECRET;
   const auth = req.headers.authorization;
   const token = auth?.startsWith("Bearer ") ? auth.slice(7) : "";
-  if (!CRON_SECRET || token !== CRON_SECRET) {
+  if (!cronSecret || token !== cronSecret) {
     res.status(401).json({ error: "No autorizado" });
     return;
   }
+  if (!requireDb(res)) return;
 
   const now = new Date();
   const today = now.toISOString().slice(0, 10);
@@ -43,7 +44,7 @@ export async function handleCronPublishDue(req: VercelRequest, res: VercelRespon
         continue;
       }
 
-      const credentials = account.credentials;
+      const credentials: Record<string, any> = decryptCredentials(account.credentials);
       let pubId = "";
 
       if (platform === "twitter") {
