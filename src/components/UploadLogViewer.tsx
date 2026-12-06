@@ -12,8 +12,7 @@ import {
   ShieldCheck,
   Cpu
 } from "lucide-react";
-import { db } from "../firebase";
-import { collection, getDocs, query, orderBy, deleteDoc, doc, addDoc } from "firebase/firestore";
+import { api } from "../api-client";
 
 export interface PublishingLog {
   id: string;
@@ -51,13 +50,9 @@ export async function addPublishingLog(currentUser: any, log: Omit<PublishingLog
 
   if (currentUser) {
     try {
-      await addDoc(collection(db, "publishingLogs"), {
-        ...finalLog,
-        userId: currentUser.uid,
-        createdAt: new Date().getTime()
-      });
+      await api.addLog(finalLog);
     } catch (e) {
-      console.error("Error adding remote firestore log:", e);
+      console.error("Error adding remote log:", e);
     }
   }
 
@@ -85,27 +80,21 @@ export default function UploadLogViewer({ currentUser, refreshTrigger }: UploadL
 
     if (currentUser) {
       try {
-        const q = query(collection(db, "publishingLogs"), orderBy("createdAt", "desc"));
-        const snapshot = await getDocs(q);
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          if (data.userId === currentUser.uid) {
-            loadedLogs.push({
-              id: docSnap.id,
-              itemId: data.itemId || "",
-              postTitle: data.postTitle || "Sin Título",
-              platform: data.platform || "",
-              status: data.status || "success",
-              message: data.message || "",
-              timestamp: data.timestamp || "",
-              publicationId: data.publicationId || "",
-              technicalDetails: data.technicalDetails || "",
-              accountName: data.accountName || ""
-            });
-          }
-        });
+        const remoteLogs: PublishingLog[] = await api.getLogs();
+        loadedLogs = remoteLogs.map((data) => ({
+          id: data.id,
+          itemId: data.itemId || "",
+          postTitle: data.postTitle || "Sin Título",
+          platform: data.platform || "",
+          status: data.status || "success",
+          message: data.message || "",
+          timestamp: data.timestamp || "",
+          publicationId: data.publicationId || "",
+          technicalDetails: data.technicalDetails || "",
+          accountName: data.accountName || ""
+        }));
       } catch (err) {
-        console.error("Error retrieving firestore logs:", err);
+        console.error("Error retrieving remote logs:", err);
       }
     }
 
@@ -165,13 +154,7 @@ export default function UploadLogViewer({ currentUser, refreshTrigger }: UploadL
       
       if (currentUser) {
         try {
-          const q = query(collection(db, "publishingLogs"));
-          const snapshot = await getDocs(q);
-          for (const docSnap of snapshot.docs) {
-            if (docSnap.data().userId === currentUser.uid) {
-              await deleteDoc(doc(db, "publishingLogs", docSnap.id));
-            }
-          }
+          await api.clearLogs();
         } catch (e) {
           console.error("Error deleting remote logs:", e);
         }

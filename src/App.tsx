@@ -32,9 +32,8 @@ import {
   Share2
 } from "lucide-react";
 
-import { db, auth, OperationType, handleFirestoreError } from "./firebase";
-import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, User } from "firebase/auth";
-import { collection, doc, setDoc, query, where, onSnapshot, deleteDoc } from "firebase/firestore";
+import { api } from "./api-client";
+import type { AppAuthProps } from "./main";
 
 const defaultTeamMembers = [
   "Sofi (Copywriter)",
@@ -44,7 +43,7 @@ const defaultTeamMembers = [
   "Edu (Growth Marketing)"
 ];
 
-export default function App() {
+export default function App({ currentUser, authLoading, onLogin, onLogout }: AppAuthProps) {
   // Load initially planned content from localStorage or fallback to defaults
   const [items, setItems] = useState<ContentItem[]>(() => {
     const saved = localStorage.getItem("planner_content_items");
@@ -75,143 +74,57 @@ export default function App() {
     localStorage.setItem("planner_team_members", JSON.stringify(teamMembers));
   }, [teamMembers]);
 
-  // Authenticated user state
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
-
-  // Clean objects to prevent Firestore crash from undefined values
-  const cleanDoc = (obj: any): any => {
-    const newObj = { ...obj };
-    Object.keys(newObj).forEach((key) => {
-      if (newObj[key] === undefined) {
-        delete newObj[key];
-      } else if (newObj[key] !== null && typeof newObj[key] === "object") {
-        newObj[key] = cleanDoc(newObj[key]);
-      }
-    });
-    return newObj;
-  };
-
-  // Connect & Auth Listeners
-  useEffect(() => {
-    // Connection test as required by SKILL.md
-    const testConnection = async () => {
-      try {
-        const { getDocFromServer, doc } = await import("firebase/firestore");
-        await getDocFromServer(doc(db, "test", "connection"));
-      } catch (error) {
-        if (error instanceof Error && error.message.includes("offline")) {
-          console.warn("Client currently offline");
-        }
-      }
-    };
-    testConnection();
-
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setAuthLoading(false);
-    });
-
-    return () => unsubscribe();
-  }, []);
-
-  // Firebase Real-time Firestore synchronizer
+  // Carga inicial desde la nube (Neon) al iniciar sesión.
+  // Estrategia: si la nube está vacía y hay datos locales → subirlos.
+  // Si la nube tiene datos → la nube manda.
   useEffect(() => {
     if (!currentUser) return;
+    let cancelled = false;
 
-    // Sincronizar items de contenido
-    const qItems = query(collection(db, "contentItems"), where("userId", "==", currentUser.uid));
-    const unsubscribeItems = onSnapshot(qItems, (snapshot) => {
-      const fbItems: ContentItem[] = [];
-      snapshot.forEach((doc) => {
-        fbItems.push(doc.data() as ContentItem);
-      });
-      
-      // If user logs in and Firestore has NO items, we sync local items to cloud
-      if (fbItems.length === 0 && items.length > 0) {
-        setToast({
-          message: "☁️ Sincronizando tus publicaciones locales en la base de datos de tu cuenta...",
-          type: "info"
-        });
-        items.forEach((item) => {
-          const itemDoc = doc(db, "contentItems", item.id);
-          const clonedItem = { ...item, userId: currentUser.uid };
-          setDoc(itemDoc, cleanDoc(clonedItem)).catch(console.error);
-        });
-      } else if (fbItems.length > 0) {
-        setItems(fbItems.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
-      }
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, "contentItems");
-    });
+    (async () => {
+      try {
+        const [remoteItems, remoteAssets, remoteTeam, remoteChannels] = await Promise.all([
+          api.getItems().catch(() => [] as any[]),
+          api.getAssets().catch(() => [] as any[]),
+          api.getTeam().catch(() => [] as string[]),
+          api.getChannels().catch(() => [] as any[]),
+        ]);
+        if (cancelled) return;
 
-    // Sincronizar imágenes generadas (Media Assets)
-    const qAssets = query(collection(db, "mediaAssets"), where("userId", "==", currentUser.uid));
-    const unsubscribeAssets = onSnapshot(qAssets, (snapshot) => {
-      const fbAssets: MediaAsset[] = [];
-      snapshot.forEach((doc) => {
-        fbAssets.push(doc.data() as MediaAsset);
-      });
-
-      if (fbAssets.length === 0 && mediaAssets.length > 0) {
-        mediaAssets.forEach((asset) => {
-          const assetDoc = doc(db, "mediaAssets", asset.id);
-          const clonedAsset = { ...asset, userId: currentUser.uid };
-          setDoc(assetDoc, cleanDoc(clonedAsset)).catch(console.error);
-        });
-      } else if (fbAssets.length > 0) {
-        setMediaAssets(fbAssets);
-      }
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, "mediaAssets");
-    });
-
-    // Sincronizar colaboradores del equipo de trabajo
-    const qTeams = query(collection(db, "teamMembers"), where("userId", "==", currentUser.uid));
-    const unsubscribeTeams = onSnapshot(qTeams, (snapshot) => {
-      const fbTeams: string[] = [];
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        if (data && data.name) {
-          fbTeams.push(data.name);
+        if (remoteItems.length === 0 && items.length > 0) {
+          setToast({
+            message: "☁️ Sincronizando tus publicaciones locales en la base de datos de tu cuenta...",
+            type: "info"
+          });
+          items.forEach((item) => api.saveItem(item).catch(console.error));
+        } else if (remoteItems.length > 0) {
+          setItems(remoteItems.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
         }
-      });
-      if (fbTeams.length > 0) {
-        setTeamMembers(fbTeams);
-      } else if (teamMembers.length > 0) {
-        teamMembers.forEach((member) => {
-          const mId = `member-${member.replace(/[^a-zA-Z0-9]/g, "-")}`;
-          setDoc(doc(db, "teamMembers", mId), { name: member, userId: currentUser.uid }).catch(console.error);
-        });
-      }
-    });
 
-    // Sincronizar canales de contenido personalizados (Content Channels)
-    const qChannels = query(collection(db, "contentChannels"), where("userId", "==", currentUser.uid));
-    const unsubscribeChannels = onSnapshot(qChannels, (snapshot) => {
-      const fbChannels: ContentChannel[] = [];
-      snapshot.forEach((doc) => {
-        fbChannels.push(doc.data() as ContentChannel);
-      });
-      if (fbChannels.length > 0) {
-        setChannels(fbChannels);
-      } else if (channels.length > 0) {
-        channels.forEach((chan) => {
-          const chanDoc = doc(db, "contentChannels", chan.id);
-          const clonedChan = { ...chan, userId: currentUser.uid };
-          setDoc(chanDoc, clonedChan).catch(console.error);
-        });
-      }
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, "contentChannels");
-    });
+        if (remoteAssets.length === 0 && mediaAssets.length > 0) {
+          mediaAssets.forEach((asset) => api.saveAsset(asset).catch(console.error));
+        } else if (remoteAssets.length > 0) {
+          setMediaAssets(remoteAssets);
+        }
 
-    return () => {
-      unsubscribeItems();
-      unsubscribeAssets();
-      unsubscribeTeams();
-      unsubscribeChannels();
-    };
+        if (remoteTeam.length > 0) {
+          setTeamMembers(remoteTeam);
+        } else if (teamMembers.length > 0) {
+          teamMembers.forEach((member) => api.addTeamMember(member).catch(console.error));
+        }
+
+        if (remoteChannels.length > 0) {
+          setChannels(remoteChannels);
+        } else if (channels.length > 0) {
+          channels.forEach((chan) => api.saveChannel(chan).catch(console.error));
+        }
+      } catch (error) {
+        console.error("Error sincronizando con la nube:", error);
+      }
+    })();
+
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser]);
 
   // Today is calculated dynamically based on local user / system date
@@ -510,8 +423,7 @@ export default function App() {
     };
 
     if (currentUser) {
-      newChan.userId = currentUser.uid;
-      setDoc(doc(db, "contentChannels", newChanId), cleanDoc(newChan)).catch(console.error);
+      api.saveChannel(newChan).catch(console.error);
     }
 
     setChannels([...channels, newChan]);
@@ -525,8 +437,7 @@ export default function App() {
 
   const handleCreateChannelQuick = (newChan: ContentChannel) => {
     if (currentUser) {
-      newChan.userId = currentUser.uid;
-      setDoc(doc(db, "contentChannels", newChan.id), cleanDoc(newChan)).catch(console.error);
+      api.saveChannel(newChan).catch(console.error);
     }
 
     setChannels([...channels, newChan]);
@@ -538,7 +449,7 @@ export default function App() {
 
   const handleUpdateChannel = (updatedChan: ContentChannel) => {
     if (currentUser) {
-      setDoc(doc(db, "contentChannels", updatedChan.id), cleanDoc({ ...updatedChan, userId: currentUser.uid })).catch(console.error);
+      api.saveChannel(updatedChan).catch(console.error);
     }
     setChannels(prev => prev.map(c => c.id === updatedChan.id ? updatedChan : c));
     setToast({
@@ -554,16 +465,15 @@ export default function App() {
     }
 
     if (currentUser) {
-      deleteDoc(doc(db, "contentChannels", chanId)).catch(console.error);
+      api.deleteChannel(chanId).catch(console.error);
     }
 
     // Un-assign posts from this channel
     const updatedItems = items.map(item => {
       if (item.channelId === chanId) {
-        const itemDoc = currentUser ? doc(db, "contentItems", item.id) : null;
         const updated = { ...item, channelId: undefined };
-        if (itemDoc && currentUser) {
-          setDoc(itemDoc, cleanDoc({ ...updated, userId: currentUser.uid })).catch(console.error);
+        if (currentUser) {
+          api.saveItem(updated).catch(console.error);
         }
         return updated;
       }
@@ -584,24 +494,26 @@ export default function App() {
 
   // Handle Save (either create a replacement or edit an existing scheduled item)
   const handleSaveItem = (updatedItem: ContentItem) => {
+    // Actualización optimista local (localStorage + UI inmediata)
+    setItems((prev) => {
+      const exists = prev.some((i) => i.id === updatedItem.id);
+      if (exists) {
+        return prev.map((i) => (i.id === updatedItem.id ? updatedItem : i));
+      } else {
+        return [...prev, updatedItem];
+      }
+    });
+
     if (currentUser) {
-      const docRef = doc(db, "contentItems", updatedItem.id);
-      const itemToSave = {
-        ...updatedItem,
-        userId: currentUser.uid,
-        createdAt: updatedItem.date // fallback
-      };
-      setDoc(docRef, cleanDoc(itemToSave))
+      api.saveItem(updatedItem)
         .then(() => {
           // Sync backup version automatically
           try {
             const versionId = `ver-${Date.now()}`;
-            const versionDocRef = doc(db, "contentItems", updatedItem.id, "versions", versionId);
             const savedAtStr = new Date().toISOString().replace("T", " ").substring(0, 16);
             const autoVersion = {
               id: versionId,
               itemId: updatedItem.id,
-              userId: currentUser.uid,
               title: updatedItem.title || "",
               idea: updatedItem.idea || "",
               body: updatedItem.body || "",
@@ -613,22 +525,17 @@ export default function App() {
               savedAt: savedAtStr,
               versionLabel: `Autoguardado: ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`
             };
-            setDoc(versionDocRef, cleanDoc(autoVersion)).catch(console.error);
+            api.saveVersion(autoVersion).catch(console.error);
           } catch (verErr) {
             console.error("Error creating auto backup version:", verErr);
           }
           setToast({ message: "💾 Cambios guardados con éxito en la nube.", type: "success" });
         })
-        .catch(err => handleFirestoreError(err, OperationType.WRITE, `contentItems/${updatedItem.id}`));
+        .catch((err) => {
+          console.error("Error guardando en la nube:", err);
+          setToast({ message: "💾 Guardado localmente (sin conexión con la nube).", type: "info" });
+        });
     } else {
-      setItems((prev) => {
-        const exists = prev.some((i) => i.id === updatedItem.id);
-        if (exists) {
-          return prev.map((i) => (i.id === updatedItem.id ? updatedItem : i));
-        } else {
-          return [...prev, updatedItem];
-        }
-      });
       setToast({ message: "💾 Cambios guardados localmente.", type: "success" });
     }
     // Update currently loaded item in creator so fields don't reset
@@ -640,12 +547,11 @@ export default function App() {
     setItems(reorderedItems);
 
     if (currentUser) {
-      // Sync only the items whose order or status has changed to Firestore to prevent high DB traffic
+      // Sync only the items whose order or status has changed to prevent high DB traffic
       reorderedItems.forEach((item) => {
         const originalItem = items.find(i => i.id === item.id);
         if (!originalItem || originalItem.order !== item.order || originalItem.status !== item.status) {
-          const docRef = doc(db, "contentItems", item.id);
-          setDoc(docRef, cleanDoc({ ...item, userId: currentUser.uid })).catch(console.error);
+          api.saveItem(item).catch(console.error);
         }
       });
     }
@@ -653,23 +559,15 @@ export default function App() {
 
   // Handle status transitions (for kanban board clicks & status shifts)
   const handleStatusChange = (itemId: string, newStatus: Status) => {
+    setItems((prev) =>
+      prev.map((item) => (item.id === itemId ? { ...item, status: newStatus } : item))
+    );
+
     if (currentUser) {
-      const docRef = doc(db, "contentItems", itemId);
       const item = items.find(i => i.id === itemId);
       if (item) {
-        const updatedItem = { ...item, status: newStatus };
-        setDoc(docRef, cleanDoc(updatedItem))
-          .catch(err => handleFirestoreError(err, OperationType.UPDATE, `contentItems/${itemId}`));
+        api.saveItem({ ...item, status: newStatus }).catch(console.error);
       }
-    } else {
-      setItems((prev) =>
-        prev.map((item) => {
-          if (item.id === itemId) {
-            return { ...item, status: newStatus };
-          }
-          return item;
-        })
-      );
     }
     
     // Maintain active creator selection focus synched
@@ -682,21 +580,14 @@ export default function App() {
   };
 
   const handleAddMultipleItems = (newItems: ContentItem[]) => {
+    setItems((prev) => [...prev, ...newItems]);
+
     if (currentUser) {
       newItems.forEach((item) => {
-        const docRef = doc(db, "contentItems", item.id);
-        const itemToSave = {
-          ...item,
-          userId: currentUser.uid,
-          createdAt: item.date
-        };
-        setDoc(docRef, cleanDoc(itemToSave)).catch((err) =>
-          handleFirestoreError(err, OperationType.WRITE, `contentItems/${item.id}`)
-        );
+        api.saveItem(item).catch(console.error);
       });
       setToast({ message: `☁️ Campaña de ${newItems.length} publicaciones sincronizada en la nube con éxito.`, type: "success" });
     } else {
-      setItems((prev) => [...prev, ...newItems]);
       setToast({ message: `💾 Campaña de ${newItems.length} publicaciones guardada localmente con éxito.`, type: "success" });
     }
   };
@@ -704,19 +595,19 @@ export default function App() {
   // Handle deletion of scheduled items
   const handleDeleteItem = (id: string) => {
     if (window.confirm("¿Estás seguro de que quieres eliminar esta planificación?")) {
+      setItems((prev) => prev.filter((i) => i.id !== id));
+      setActiveItem(null);
+
       if (currentUser) {
-        deleteDoc(doc(db, "contentItems", id))
+        api.deleteItem(id)
           .then(() => {
-            setActiveItem(null);
             setToast({
               message: "🗑️ Publicación eliminada de la agenda en la nube.",
               type: "info"
             });
           })
-          .catch(err => handleFirestoreError(err, OperationType.DELETE, `contentItems/${id}`));
+          .catch(console.error);
       } else {
-        setItems((prev) => prev.filter((i) => i.id !== id));
-        setActiveItem(null);
         setToast({
           message: "🗑️ Publicación eliminada de la agenda.",
           type: "info"
@@ -750,38 +641,27 @@ export default function App() {
 
   // Media Gallery operations
   const handleAddAsset = (prompt: string, url: string) => {
+    if (mediaAssets.some((a) => a.url === url)) return;
+
+    const newAsset: MediaAsset = {
+      id: `asset-${Date.now()}`,
+      url,
+      prompt,
+      createdAt: new Date().toISOString().split("T")[0]
+    };
+
+    setMediaAssets((prev) => [newAsset, ...prev]);
+
     if (currentUser) {
-      const assetId = `asset-${Date.now()}`;
-      const newAsset = {
-        id: assetId,
-        url,
-        prompt,
-        createdAt: new Date().toISOString().split("T")[0],
-        userId: currentUser.uid
-      };
-      setDoc(doc(db, "mediaAssets", assetId), cleanDoc(newAsset))
-        .catch(err => handleFirestoreError(err, OperationType.WRITE, `mediaAssets/${assetId}`));
-    } else {
-      setMediaAssets((prev) => {
-        if (prev.some((a) => a.url === url)) return prev;
-        const newAsset: MediaAsset = {
-          id: `asset-${Date.now()}`,
-          url,
-          prompt,
-          createdAt: new Date().toISOString().split("T")[0]
-        };
-        return [newAsset, ...prev];
-      });
+      api.saveAsset(newAsset).catch(console.error);
     }
   };
 
   const handleDeleteAsset = (id: string) => {
     if (window.confirm("¿Seguro de que quieres eliminar esta imagen de tu galería?")) {
+      setMediaAssets((prev) => prev.filter((a) => a.id !== id));
       if (currentUser) {
-        deleteDoc(doc(db, "mediaAssets", id))
-          .catch(err => handleFirestoreError(err, OperationType.DELETE, `mediaAssets/${id}`));
-      } else {
-        setMediaAssets((prev) => prev.filter((a) => a.id !== id));
+        api.deleteAsset(id).catch(console.error);
       }
     }
   };
@@ -834,47 +714,29 @@ export default function App() {
     const matchedPost = items.find((i) => i.id === postId);
     if (!matchedPost) return;
 
-    if (currentUser) {
-      const updatedPost = {
-        ...matchedPost,
-        imageBytes: asset.url,
-        imagePrompt: asset.prompt
-      };
-      const updatedAsset = {
-        ...asset,
-        associatedPostId: postId,
-        associatedPostTitle: matchedPost.title
-      };
-      Promise.all([
-        setDoc(doc(db, "contentItems", postId), cleanDoc(updatedPost)),
-        setDoc(doc(db, "mediaAssets", asset.id), cleanDoc(updatedAsset))
-      ]).catch(err => handleFirestoreError(err, OperationType.WRITE, "contentItems/mediaAssets/assign"));
-    } else {
-      setItems((prev) => 
-        prev.map((item) => {
-          if (item.id === postId) {
-            return {
-              ...item,
-              imageBytes: asset.url,
-              imagePrompt: asset.prompt
-            };
-          }
-          return item;
-        })
-      );
+    const updatedPost = {
+      ...matchedPost,
+      imageBytes: asset.url,
+      imagePrompt: asset.prompt
+    };
+    const updatedAsset = {
+      ...asset,
+      associatedPostId: postId,
+      associatedPostTitle: matchedPost.title
+    };
 
-      setMediaAssets((prev) =>
-        prev.map((a) => {
-          if (a.id === asset.id) {
-            return {
-              ...a,
-              associatedPostId: postId,
-              associatedPostTitle: matchedPost.title
-            };
-          }
-          return a;
-        })
-      );
+    setItems((prev) =>
+      prev.map((item) => (item.id === postId ? updatedPost : item))
+    );
+    setMediaAssets((prev) =>
+      prev.map((a) => (a.id === asset.id ? updatedAsset : a))
+    );
+
+    if (currentUser) {
+      Promise.all([
+        api.saveItem(updatedPost),
+        api.saveAsset(updatedAsset)
+      ]).catch(console.error);
     }
   };
 
@@ -963,11 +825,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    signOut(auth).then(() => {
-                      setToast({
-                        message: "🔒 Sesión cerrada. Se ha vuelto al modo de almacenamiento local.",
-                        type: "info"
-                      });
+                    onLogout();
+                    setToast({
+                      message: "🔒 Sesión cerrada. Se ha vuelto al modo de almacenamiento local.",
+                      type: "info"
                     });
                   }}
                   className="ml-1 p-1 hover:bg-zinc-100 hover:text-red-600 rounded-lg text-zinc-500 transition cursor-pointer"
@@ -979,28 +840,9 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  const provider = new GoogleAuthProvider();
-                  signInWithPopup(auth, provider).catch((error) => {
-                    console.error("Popup Login Error:", error);
-                    // Standard fallback simulation login if browser iframe/popup blocks Google Popup
-                    const fallbackEmail = window.prompt("Introduce un Nombre o Correo para simular sesión en la nube (Ideal para marcos con restricciones iframe):");
-                    if (fallbackEmail && fallbackEmail.trim()) {
-                      import("firebase/auth").then(({ signInAnonymously, updateProfile }) => {
-                        signInAnonymously(auth).then((cred) => {
-                          updateProfile(cred.user, { displayName: fallbackEmail.trim() }).then(() => {
-                            setToast({
-                              message: `✨ Sincronización en la nube simulada para: ${fallbackEmail}.`,
-                              type: "success"
-                            });
-                          });
-                        });
-                      });
-                    }
-                  });
-                }}
+                onClick={onLogin}
                 className="bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] px-3.5 py-2 rounded-2xl flex items-center gap-1.5 cursor-pointer transition shadow-md shadow-indigo-600/10 hover:shadow-indigo-600/25 shrink-0"
-                title="Iniciar sesión para acceder a la nube en tiempo real"
+                title="Iniciar sesión para sincronizar en la nube"
               >
                 <LogIn size={12} />
                 <span>Nube / Compartir PC-Móvil</span>
@@ -1630,6 +1472,7 @@ export default function App() {
                 channels={channels}
                 defaultChannelId={activeChannelId !== "All" ? activeChannelId : undefined}
                 onAddChannel={handleCreateChannelQuick}
+                currentUser={currentUser}
               />
             </div>
           </div>

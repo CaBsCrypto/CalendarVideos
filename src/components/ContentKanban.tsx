@@ -859,8 +859,9 @@ export default function ContentKanban({
                             onClick={() => onEditItem(item)}
                             draggable="true"
                             onDragStart={(e) => {
-                              e.dataTransfer.setData("text/plain", item.id);
-                              e.dataTransfer.effectAllowed = "move";
+                              const dragEvent = e as unknown as React.DragEvent;
+                              dragEvent.dataTransfer.setData("text/plain", item.id);
+                              dragEvent.dataTransfer.effectAllowed = "move";
                               setDraggingItemId(item.id);
                               setItemsBeforeDrag([...localItems]);
                             }}

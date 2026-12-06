@@ -1,6 +1,0 @@
-{
-  "name": "Planner de Contenido AI",
-  "description": "Un inteligente calendario planificador y creador de contenidos para hilos de X (Twitter), guiones de YouTube, posts de LinkedIn, memes y artículos, potenciado por Gemini AI.",
-  "requestFramePermissions": ["microphone"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

@@ -35,8 +35,7 @@ import {
   Zap
 } from "lucide-react";
 
-import { collection, doc, setDoc, deleteDoc, onSnapshot, query, orderBy } from "firebase/firestore";
-import { db, auth, handleFirestoreError, OperationType } from "../firebase";
+import { api } from "../api-client";
 import { addPublishingLog } from "./UploadLogViewer";
 
 interface ChecklistItem {
@@ -276,6 +275,7 @@ interface ContentCreatorProps {
   channels?: ContentChannel[];
   defaultChannelId?: string;
   onAddChannel?: (channel: ContentChannel) => void;
+  currentUser?: any;
 }
 
 export default function ContentCreator({
@@ -289,7 +289,8 @@ export default function ContentCreator({
   teamMembers,
   channels,
   defaultChannelId,
-  onAddChannel
+  onAddChannel,
+  currentUser
 }: ContentCreatorProps) {
   // Local states for inputs
   const [title, setTitle] = useState("");
@@ -366,41 +367,28 @@ export default function ContentCreator({
   const [versionFeedback, setVersionFeedback] = useState("");
   const [expandedVersionId, setExpandedVersionId] = useState<string | null>(null);
 
-  // Listen to Firestore history configurations
+  // Cargar historial de versiones desde la nube al abrir un item
   useEffect(() => {
-    if (!activeItem?.id || !auth.currentUser) {
+    if (!activeItem?.id || !currentUser) {
       setVersionsList([]);
       return;
     }
 
-    const q = query(
-      collection(db, "contentItems", activeItem.id, "versions"),
-      orderBy("savedAt", "desc")
-    );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const loaded: ContentVersion[] = [];
-        snapshot.forEach((docSnap) => {
-          loaded.push({
-            id: docSnap.id,
-            ...docSnap.data()
-          } as ContentVersion);
-        });
-        setVersionsList(loaded);
-      },
-      (error) => {
+    let cancelled = false;
+    api.getVersions(activeItem.id)
+      .then((loaded: ContentVersion[]) => {
+        if (!cancelled) setVersionsList(loaded);
+      })
+      .catch((error) => {
         console.error("Error loading drafts version history: ", error);
-      }
-    );
+      });
 
-    return () => unsubscribe();
-  }, [activeItem?.id]);
+    return () => { cancelled = true; };
+  }, [activeItem?.id, currentUser]);
 
   // Handle saving customized manual draft snapshot
   const handleSaveCustomVersion = async () => {
-    if (!activeItem?.id || !auth.currentUser) {
+    if (!activeItem?.id || !currentUser) {
       alert("⚠️ Primero debes de guardar el contenido actual en la agenda para poder agregar versiones a su historial.");
       return;
     }
@@ -411,13 +399,11 @@ export default function ContentCreator({
 
     try {
       const versionId = `ver-${Date.now()}`;
-      const versionDocRef = doc(db, "contentItems", activeItem.id, "versions", versionId);
-      const currentFramework = frameworks.find(f => f.id === frameworkId);
 
       const versionData: ContentVersion = {
         id: versionId,
         itemId: activeItem.id,
-        userId: auth.currentUser.uid,
+        userId: currentUser.uid,
         title: title || `Idea para ${platform}`,
         idea: idea || "",
         body: body || "",
@@ -430,13 +416,14 @@ export default function ContentCreator({
         versionLabel: labelStr
       };
 
-      await setDoc(versionDocRef, versionData);
+      await api.saveVersion(versionData);
+      setVersionsList((prev) => [versionData, ...prev]);
       setCustomVersionLabel("");
       setVersionFeedback("💾 ¡Borrador guardado exitosamente en el historial!");
       setTimeout(() => setVersionFeedback(""), 4000);
     } catch (e) {
       console.error("Error storing custom version:", e);
-      alert("No se pudo capturar la versión de respaldo en Firestore.");
+      alert("No se pudo capturar la versión de respaldo en la nube.");
     } finally {
       setIsSavingCustomVersion(false);
     }
@@ -444,12 +431,12 @@ export default function ContentCreator({
 
   // Handle deleting historical draft
   const handleDeleteVersion = async (vId: string) => {
-    if (!activeItem?.id || !auth.currentUser) return;
+    if (!activeItem?.id || !currentUser) return;
     if (!confirm("¿Deseas eliminar definitivamente esta versión histórica de la nube?")) return;
 
     try {
-      const docRef = doc(db, "contentItems", activeItem.id, "versions", vId);
-      await deleteDoc(docRef);
+      await api.deleteVersion(vId);
+      setVersionsList((prev) => prev.filter((v) => v.id !== vId));
       setVersionFeedback("🗑️ Borrador de historial eliminado.");
       setTimeout(() => setVersionFeedback(""), 4000);
     } catch (e) {
@@ -1254,7 +1241,7 @@ export default function ContentCreator({
       }
 
       setPlatform(transformPlatform);
-      setFormat(transformFormat);
+      setFormat(transformFormat as Format);
 
       const targetPlatformName = platforms.find(p => p.id === transformPlatform)?.name || transformPlatform;
       setLocalFeedback(`✓ ¡Borrador adaptado exitosamente al canal ${targetPlatformName}!`);
@@ -3004,7 +2991,8 @@ export default function ContentCreator({
                               <div className="flex items-center gap-1 flex-wrap mb-1 text-xs">
                                 <span className="font-extrabold text-zinc-900 leading-none">Cabs Crypto ⚡</span>
                                 {/* Verified badge */}
-                                <svg viewBox="0 0 24 24" aria-label="Cuenta verificada" className="h-4 w-4 text-sky-500 fill-current select-none shrink-0" title="Verificado">
+                                <svg viewBox="0 0 24 24" aria-label="Cuenta verificada" className="h-4 w-4 text-sky-500 fill-current select-none shrink-0">
+                                  <title>Verificado</title>
                                   <path d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.17-2.9-.81-3.88s-2.49-1.27-3.88-.81C14.67 2.68 13.43 1.8 12 1.8c-1.43 0-2.67.88-3.34 2.19-1.39-.46-2.9-.17-3.88.81s-1.27 2.49-.81 3.88C1.8 11.33 1 12.57 1 14c0 1.43.88 2.67 2.19 3.34-.46 1.39-.17 2.9.81 3.88s2.49 1.27 3.88.81c.67 1.31 1.91 2.19 3.34 2.19 1.43 0 2.67-.88 3.34-2.19 1.39.46 2.9.17 3.88-.81s1.27-2.49.81-3.88c1.31-.67 2.19-1.91 2.19-3.34zM10.15 17.5l-3.85-3.85 1.41-1.42 2.44 2.44 5.72-5.72 1.42 1.42-7.14 7.13z"/>
                                 </svg>
                                 <span className="text-zinc-500 font-medium text-[11px]">@cabscrypto</span>
@@ -3453,7 +3441,7 @@ export default function ContentCreator({
               <History size={18} className="text-indigo-600 shrink-0 mt-0.5" />
               <div>
                 <span className="text-[11px] font-bold font-mono text-indigo-700 block uppercase tracking-wide">
-                  🕒 Historial de Versiones en la Nube (Firestore)
+                  🕒 Historial de Versiones en la Nube
                 </span>
                 <p className="text-[11px] text-zinc-500 mt-0.5 leading-normal">
                   Aquí puedes rescatar borradores anteriores guardados en la nube para este contenido. Cada vez que guardas cambios en la agenda, guardamos un respaldo para que no pierdas nada. También puedes capturar snapshots manuales con descripciones personalizadas de tu versión.
@@ -3603,7 +3591,7 @@ export default function ContentCreator({
                   <History className="mx-auto text-zinc-300 mb-2" size={24} />
                   <span className="text-[11.5px] block font-bold text-zinc-505">Historial vacío</span>
                   <p className="text-[10px] text-zinc-400 max-w-[280px] mx-auto leading-normal mt-0.5">
-                    No hay borradores guardados todavía para esta publicación en Firestore. Cuando realices cambios y guardes, o captures un borrador arriba, se listarán en orden descendente.
+                    No hay borradores guardados todavía para esta publicación en la nube. Cuando realices cambios y guardes, o captures un borrador arriba, se listarán en orden descendente.
                   </p>
                 </div>
               )}
@@ -4018,7 +4006,7 @@ export default function ContentCreator({
                 <button
                   type="button"
                   onClick={async () => {
-                    const activeUser = auth.currentUser;
+                    const activeUser = currentUser;
                     const savedAcc = localStorage.getItem("planner_connected_accounts");
                     let accountsList = [];
                     if (savedAcc) {

@@ -11,7 +11,8 @@ import {
   Youtube, 
   Twitter, 
   Tv, 
-  Instagram, 
+  Instagram,
+  Linkedin, 
   Plus, 
   Key, 
   Check, 
@@ -25,15 +26,7 @@ import {
   Activity,
   CloudUpload
 } from "lucide-react";
-import { db, auth } from "../firebase";
-import { collection, setDoc, doc, getDocs, query, where } from "firebase/firestore";
-import { 
-  signInWithPopup, 
-  linkWithPopup, 
-  GoogleAuthProvider, 
-  TwitterAuthProvider, 
-  OAuthProvider 
-} from "firebase/auth";
+import { api } from "../api-client";
 import UploadLogViewer, { addPublishingLog } from "./UploadLogViewer";
 
 interface SocialConnectionsProps {
@@ -45,7 +38,7 @@ interface SocialConnectionsProps {
 
 export interface ConnectedAccount {
   id: string;
-  platform: 'twitter' | 'youtube' | 'tiktok' | 'instagram';
+  platform: 'twitter' | 'linkedin' | 'youtube' | 'tiktok' | 'instagram';
   channelName: string;
   avatarUrl?: string;
   connectedAt: string;
@@ -62,7 +55,7 @@ export default function SocialConnections({
 }: SocialConnectionsProps) {
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedPlatform, setSelectedPlatform] = useState<'twitter' | 'youtube' | 'tiktok' | 'instagram' | null>(null);
+  const [selectedPlatform, setSelectedPlatform] = useState<'twitter' | 'linkedin' | 'youtube' | 'tiktok' | 'instagram' | null>(null);
   
   // Form states for manual credentials entry
   const [channelName, setChannelName] = useState("");
@@ -82,22 +75,17 @@ export default function SocialConnections({
   ]);
   const [logRefreshTrigger, setLogRefreshTrigger] = useState(0);
 
-  // Load accounts from Firestore if user is authenticated, else fallback to localStorage
+  // Load accounts from Neon if user is authenticated, else fallback to localStorage
   useEffect(() => {
     const fetchAccounts = async () => {
       setLoading(true);
       if (currentUser) {
         try {
-          const q = query(collection(db, "connectedAccounts"), where("userId", "==", currentUser.uid));
-          const snapshot = await getDocs(q);
-          const list: ConnectedAccount[] = [];
-          snapshot.forEach((doc) => {
-            list.push(doc.data() as ConnectedAccount);
-          });
+          const list: ConnectedAccount[] = await api.getAccounts();
           setAccounts(list);
           setServerLogs(prev => [
             ...prev,
-            `[DB] Loaded ${list.length} connected channel profiles from Cloud Firestore.`
+            `[DB] Loaded ${list.length} connected channel profiles from Neon Postgres.`
           ]);
         } catch (e) {
           console.error("Error loading connected accounts:", e);
@@ -121,175 +109,33 @@ export default function SocialConnections({
     fetchAccounts();
   }, [currentUser]);
 
-  // Sync to local storage
+  // Sync to local storage / Neon
   const saveAccountsState = async (newAccounts: ConnectedAccount[]) => {
     setAccounts(newAccounts);
     if (!currentUser) {
       localStorage.setItem("planner_connected_accounts", JSON.stringify(newAccounts));
     } else {
-      // Sync each to Firestore
+      // Sync each to Neon
       for (const acc of newAccounts) {
-        await setDoc(doc(db, "connectedAccounts", acc.id), acc).catch(console.error);
+        await api.saveAccount(acc).catch(console.error);
       }
     }
   };
 
-  const handleConnectOAuth = async (platform: 'twitter' | 'youtube' | 'tiktok' | 'instagram') => {
+  const handleConnectOAuth = async (platform: 'twitter' | 'linkedin' | 'youtube' | 'tiktok' | 'instagram') => {
+    // El flujo OAuth automático dependía de Firebase Auth (eliminado).
+    // La vinculación directa real requiere apps de desarrollador por red
+    // social con callbacks propios: se abordará como fase futura.
     setServerLogs(prev => [
       ...prev,
-      `[OAuth] Iniciando flujo OAuth 2.0 para ${platform.toUpperCase()} usando Firebase Auth...`
+      `[OAuth] Vinculación automática de ${platform.toUpperCase()} no disponible en esta versión.`,
+      `[OAuth] Usa la pestaña 'Manual' para introducir tus API keys / tokens de ${platform.toUpperCase()} directamente.`
     ]);
 
-    let provider: any;
-    try {
-      if (!currentUser) {
-        const confirmLogin = window.confirm(
-          `Para vincular tu cuenta real de ${platform.toUpperCase()} de forma segura, necesitas iniciar sesión en CreadorPro primero.\n\n¿Quieres iniciar sesión con Google ahora?`
-        );
-        if (confirmLogin) {
-          const googleProvider = new GoogleAuthProvider();
-          const loginResult = await signInWithPopup(auth, googleProvider);
-          setToast({
-            message: `✨ Sesión iniciada con éxito para ${loginResult.user.displayName || loginResult.user.email}`,
-            type: "success"
-          });
-          setServerLogs(prev => [
-            ...prev,
-            `[OAuth] Sesión iniciada para el usuario: ${loginResult.user.uid}. Re-intentando vinculación...`
-          ]);
-        } else {
-          setServerLogs(prev => [...prev, `[OAuth] Operación cancelada: El usuario no ha iniciado sesión.`]);
-          return;
-        }
-      }
-
-      const activeUser = auth.currentUser;
-      if (!activeUser) {
-        throw new Error("No se pudo detectar un usuario autenticado.");
-      }
-
-      // Instantiate correct Auth Provider
-      switch (platform) {
-        case "youtube":
-          provider = new GoogleAuthProvider();
-          provider.addScope("https://www.googleapis.com/auth/youtube.upload");
-          provider.addScope("https://www.googleapis.com/auth/youtube.readonly");
-          break;
-        case "twitter":
-          provider = new TwitterAuthProvider();
-          break;
-        case "instagram":
-          provider = new OAuthProvider("instagram.com");
-          break;
-        case "tiktok":
-          provider = new OAuthProvider("tiktok.com");
-          break;
-        default:
-          throw new Error("Plataforma no soportada para vinculación directa.");
-      }
-
-      setServerLogs(prev => [
-        ...prev,
-        `[OAuth] Abriendo ventana emergente segura de ${platform.toUpperCase()}...`
-      ]);
-
-      const result = await linkWithPopup(activeUser, provider);
-      
-      let credentials: Record<string, string> = {};
-      let channelName = "Cuenta Vinculada";
-      let avatarUrl = "";
-
-      if (platform === "youtube") {
-        const credential = GoogleAuthProvider.credentialFromResult(result);
-        if (credential) {
-          credentials = {
-            accessToken: credential.accessToken || "",
-            idToken: credential.idToken || "",
-          };
-        }
-        channelName = result.user.displayName || "Canal YouTube";
-        avatarUrl = result.user.photoURL || "";
-      } else if (platform === "twitter") {
-        const credential = TwitterAuthProvider.credentialFromResult(result);
-        if (credential) {
-          credentials = {
-            accessToken: credential.accessToken || "",
-            secret: credential.secret || ""
-          };
-        }
-        // @ts-ignore
-        channelName = result._tokenResponse?.screenName || result.user.displayName || "Perfil de X";
-        avatarUrl = result.user.photoURL || "";
-      } else if (platform === "instagram" || platform === "tiktok") {
-        const credential = OAuthProvider.credentialFromResult(result);
-        if (credential) {
-          credentials = {
-            accessToken: credential.accessToken || "",
-            idToken: credential.idToken || "",
-          };
-        }
-        channelName = result.user.displayName || `Perfil ${platform}`;
-        avatarUrl = result.user.photoURL || "";
-      }
-
-      const newAcc: ConnectedAccount = {
-        id: `acc-${platform}-${Date.now()}`,
-        platform: platform,
-        channelName: channelName,
-        avatarUrl: avatarUrl || undefined,
-        connectedAt: new Date().toLocaleDateString("es-ES", {
-          year: "numeric",
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit"
-        }),
-        isEnabled: true,
-        userId: activeUser.uid,
-        credentials: credentials
-      };
-
-      const updated = [...accounts.filter(a => a.platform !== platform), newAcc];
-      await saveAccountsState(updated);
-
-      setToast({
-        message: `⚡ ¡Vínculo OAuth con ${platform.toUpperCase()} establecido con éxito! (${channelName})`,
-        type: "success"
-      });
-
-      setServerLogs(prev => [
-        ...prev,
-        `[OAuth] [SUCCESS] Cuenta de ${platform.toUpperCase()} vinculada de forma segura mediante Firebase Auth.`,
-        `[OAuth] Canal registrado: "${channelName}"`,
-        `[OAuth] Tokens persistidos de manera segura en Cloud Firestore.`
-      ]);
-
-    } catch (err: any) {
-      console.error("OAuth Link Error:", err);
-      
-      let errMsg = err.message || String(err);
-      if (err.code === "auth/popup-blocked") {
-        errMsg = "El navegador bloqueó la ventana emergente. Por favor, habilita los permisos de popups para este sitio.";
-      } else if (err.code === "auth/operation-not-allowed") {
-        errMsg = `El proveedor ${platform.toUpperCase()} no está habilitado en tu consola de Firebase Auth. Por favor actívalo en la consola de Firebase.`;
-      } else if (err.code === "auth/provider-already-linked") {
-        errMsg = "Esta cuenta ya se encuentra vinculada a tu perfil de CreadorPro.";
-      } else if (err.code === "auth/credential-already-in-use") {
-        errMsg = "Esta cuenta de red social ya está vinculada a otro usuario de Firebase.";
-      }
-
-      setServerLogs(prev => [
-        ...prev,
-        `[OAuth] [ERROR] No se pudo completar la conexión OAuth de ${platform.toUpperCase()}:`,
-        `  -> ${errMsg}`,
-        `[OAuth] Sugerencia: Puedes ingresar tus credenciales de forma manual haciendo clic en 'Manual'`
-      ]);
-
-      setToast({
-        message: `⚠️ Error de conexión OAuth: ${errMsg.substring(0, 80)}...`,
-        type: "info"
-      });
-    }
+    setToast({
+      message: `ℹ️ El OAuth automático llegará en una fase futura. Conecta ${platform.toUpperCase()} con credenciales manuales (pestaña Manual).`,
+      type: "info"
+    });
   };
 
   const handleConnectAccountSubmit = async (e: React.FormEvent) => {
@@ -344,8 +190,7 @@ export default function SocialConnections({
       if (!currentUser) {
         localStorage.setItem("planner_connected_accounts", JSON.stringify(updated));
       } else {
-        const { deleteDoc, doc } = await import("firebase/firestore");
-        await deleteDoc(doc(db, "connectedAccounts", id)).catch(console.error);
+        await api.deleteAccount(id).catch(console.error);
       }
 
       setToast({
@@ -471,7 +316,7 @@ export default function SocialConnections({
     // 1. Filter items in 'scheduled' or 'drafted' status that match our active social channels
     const publishableItems = items.filter(
       i => (i.status === "scheduled" || i.status === "drafted") && 
-      ["twitter", "youtube", "tiktok", "instagram"].includes(i.platform)
+      ["twitter", "linkedin", "youtube", "tiktok", "instagram"].includes(i.platform)
     );
 
     if (publishableItems.length === 0) {
@@ -609,6 +454,7 @@ export default function SocialConnections({
     switch (platform) {
       case "youtube": return <Youtube size={18} className="text-rose-600" />;
       case "twitter": return <Twitter size={18} className="text-zinc-900" />;
+      case "linkedin": return <Linkedin size={18} className="text-blue-700" />;
       case "tiktok": return <Tv size={18} className="text-teal-500" />;
       case "instagram": return <Instagram size={18} className="text-pink-600" />;
       default: return <Share2 size={18} className="text-indigo-600" />;
@@ -619,9 +465,9 @@ export default function SocialConnections({
     switch (plat) {
       case "youtube":
         return [
-          { key: "accessToken", label: "Token de Acceso OAuth / API Key", type: "password", desc: "Token de tu canal para YouTube Upload API" },
-          { key: "clientId", label: "Client ID de Google Cloud Console", type: "text", desc: "Requerido para refrescar tokens OAuth2" },
-          { key: "clientSecret", label: "Client Secret de Google Cloud Console", type: "password", desc: "Llave secreta de Google Developer Console" }
+          { key: "accessToken", label: "Token de Acceso OAuth2", type: "password", desc: "Token con scope youtube.upload (Google Cloud Console)" },
+          { key: "clientId", label: "Client ID (opcional)", type: "text", desc: "Para refrescar tokens automáticamente" },
+          { key: "clientSecret", label: "Client Secret (opcional)", type: "password", desc: "Para refrescar tokens automáticamente" }
         ];
       case "twitter":
         return [
@@ -630,24 +476,30 @@ export default function SocialConnections({
           { key: "accessToken", label: "Access Token (X Developer)", type: "text", desc: "Token con permisos de Escritura (Read & Write)" },
           { key: "tokenSecret", label: "Access Token Secret", type: "password", desc: "Token secreto para firma OAuth 1.0a" }
         ];
+      case "linkedin":
+        return [
+          { key: "accessToken", label: "Token de Acceso OAuth (LinkedIn)", type: "password", desc: "Token OAuth2 con scope w_member_social" },
+          { key: "personUrn", label: "Person URN ID", type: "text", desc: "ID numérico de tu perfil (ej: AbCdEfGh, sin urn:li:person:)" }
+        ];
       case "tiktok":
         return [
-          { key: "accessToken", label: "TikTok Creator Access Token", type: "password", desc: "Token de la API de Publicación de Creador de TikTok" },
-          { key: "clientKey", label: "TikTok Client Key / App ID", type: "text", desc: "ID único de tu aplicación de TikTok Developer Portal" }
+          { key: "accessToken", label: "TikTok Creator Access Token", type: "password", desc: "Token con permiso de publicación de videos" },
+          { key: "clientKey", label: "TikTok Client Key", type: "text", desc: "Client Key de tu app en TikTok Developer Portal" }
         ];
       case "instagram":
         return [
-          { key: "accessToken", label: "Facebook Graph Long-Lived Token", type: "password", desc: "Token de acceso de página con permisos de Instagram Content Publishing" },
-          { key: "instagramAccountId", label: "Instagram Business Account ID", type: "text", desc: "ID de la cuenta de Instagram conectada a tu Fanpage de Facebook" }
+          { key: "accessToken", label: "Facebook Graph Token (larga duración)", type: "password", desc: "Token con permiso instagram_content_publish" },
+          { key: "instagramAccountId", label: "Instagram Business Account ID", type: "text", desc: "ID numérico de tu cuenta de Instagram Business" }
         ];
       default:
         return [];
     }
   };
 
-  const platformMeta = {
+  const platformMeta: Record<string, { label: string; color: string; desc: string }> = {
     youtube: { label: "YouTube Creator Channel", color: "border-rose-100 bg-rose-50/20 text-rose-700", desc: "Sube videos largos o Shorts automáticamente a tu canal." },
     twitter: { label: "X (Twitter) Profile", color: "border-zinc-200 bg-zinc-50/50 text-zinc-800", desc: "Publica tweets e hilos completos con imágenes al instante." },
+    linkedin: { label: "LinkedIn Profile", color: "border-blue-100 bg-blue-50/20 text-blue-800", desc: "Publica posts profesionales directamente en tu feed de LinkedIn." },
     tiktok: { label: "TikTok Creator Profile", color: "border-teal-100 bg-teal-50/20 text-teal-800", desc: "Sube videos verticales directamente a tu feed de TikTok." },
     instagram: { label: "Instagram Business Feed", color: "border-pink-100 bg-pink-50/20 text-pink-700", desc: "Publica posts con fotos, carruseles o Reels en tu feed." }
   };
@@ -706,7 +558,7 @@ export default function SocialConnections({
                 </p>
               </div>
               <span className="text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 px-2.5 py-0.5 rounded-md border border-indigo-100">
-                {accounts.length} / 4 Canales
+                {accounts.length} / 5 Canales
               </span>
             </div>
 
@@ -718,7 +570,7 @@ export default function SocialConnections({
             ) : (
               <div className="flex flex-col gap-3">
                 {/* Available platforms grid connecting */}
-                {(['twitter', 'youtube', 'tiktok', 'instagram'] as const).map((plat) => {
+                {(['twitter', 'linkedin', 'youtube', 'tiktok', 'instagram'] as const).map((plat) => {
                   const conn = accounts.find(a => a.platform === plat);
                   const meta = platformMeta[plat];
                   
@@ -906,6 +758,13 @@ export default function SocialConnections({
                           <li>Obtén tu client token e introduce los valores solicitados.</li>
                         </ol>
                       )}
+                      {selectedPlatform === "linkedin" && (
+                        <ol className="list-decimal pl-4 flex flex-col gap-1.5">
+                          <li>Crea una app en <a href="https://developer.linkedin.com" target="_blank" rel="noreferrer" className="text-indigo-600 underline font-bold">LinkedIn Developer Portal</a>.</li>
+                          <li>Solicita los scopes <code className="bg-zinc-100 px-1 rounded text-rose-600 font-mono">w_member_social</code> y <code className="bg-zinc-100 px-1 rounded text-rose-600 font-mono">r_liteprofile</code>.</li>
+                          <li>Obtén tu Access Token OAuth2 y tu Person URN (ID numérico del perfil) e introdúcelos abajo.</li>
+                        </ol>
+                      )}
                       {selectedPlatform === "instagram" && (
                         <ol className="list-decimal pl-4 flex flex-col gap-1.5">
                           <li>Crea una app en <a href="https://developers.facebook.com" target="_blank" rel="noreferrer" className="text-indigo-600 underline font-bold">Meta for Developers</a>.</li>
@@ -1021,7 +880,7 @@ export default function SocialConnections({
             </div>
 
             {/* Multi-Select and Batch Controls */}
-            {items.some(i => (i.status === "scheduled" || i.status === "drafted") && ["twitter", "youtube", "tiktok", "instagram"].includes(i.platform)) && (
+            {items.some(i => (i.status === "scheduled" || i.status === "drafted") && ["twitter", "linkedin", "youtube", "tiktok", "instagram"].includes(i.platform)) && (
               <div className="flex flex-col gap-2.5 mb-4">
                 <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-2 mb-1">
                   <span className="text-[11px] font-extrabold text-zinc-650 uppercase tracking-wide">
@@ -1052,7 +911,7 @@ export default function SocialConnections({
                           type="button"
                           onClick={() => {
                             const allPublishable = items
-                              .filter(i => (i.status === "scheduled" || i.status === "drafted") && ["twitter", "youtube", "tiktok", "instagram"].includes(i.platform))
+                              .filter(i => (i.status === "scheduled" || i.status === "drafted") && ["twitter", "linkedin", "youtube", "tiktok", "instagram"].includes(i.platform))
                               .map(i => i.id);
                             setSelectedItemIds(allPublishable);
                           }}

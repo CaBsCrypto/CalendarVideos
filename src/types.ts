@@ -18,6 +18,7 @@ export interface ContentItem {
   tone: string;
   framework: string;
   date: string; // YYYY-MM-DD
+  time?: string; // HH:MM
   status: Status;
   body: string;
   imagePrompt?: string;
