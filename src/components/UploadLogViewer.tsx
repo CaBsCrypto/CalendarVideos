@@ -32,20 +32,29 @@ interface UploadLogViewerProps {
   refreshTrigger?: number;
 }
 
+function formatLogTimestamp(raw: string): string {
+  if (!raw) return "";
+  const parsed = Date.parse(raw);
+  if (!Number.isNaN(parsed)) {
+    return new Date(parsed).toLocaleDateString("es-ES", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+  return raw;
+}
+
 // Global helper to append a log from anywhere
 export async function addPublishingLog(currentUser: any, log: Omit<PublishingLog, "id" | "timestamp">) {
-  const timestampStr = new Date().toLocaleDateString("es-ES", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit"
-  });
+  const timestampIso = new Date().toISOString();
 
   const finalLog: Omit<PublishingLog, "id"> = {
     ...log,
-    timestamp: timestampStr
+    timestamp: timestampIso
   };
 
   if (currentUser) {
@@ -127,17 +136,18 @@ export default function UploadLogViewer({ currentUser, refreshTrigger }: UploadL
           platform: "system",
           status: "success",
           message: "El visor de logs y el motor de colas están activos y listos.",
-          timestamp: new Date().toLocaleDateString("es-ES", {
-            year: "numeric",
-            month: "short",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit"
-          }),
+          timestamp: new Date().toISOString(),
           accountName: "Servidor Principal"
         }
       ];
     }
+
+    loadedLogs.sort((a, b) => {
+      const ta = Date.parse(a.timestamp);
+      const tb = Date.parse(b.timestamp);
+      if (!Number.isNaN(ta) && !Number.isNaN(tb)) return tb - ta;
+      return (b.timestamp || "").localeCompare(a.timestamp || "");
+    });
 
     setLogs(loadedLogs);
     setLoading(false);
@@ -241,6 +251,7 @@ export default function UploadLogViewer({ currentUser, refreshTrigger }: UploadL
           >
             <option value="all">🌐 Plataformas: Todas</option>
             <option value="twitter">X / Twitter</option>
+            <option value="linkedin">LinkedIn</option>
             <option value="youtube">YouTube</option>
             <option value="tiktok">TikTok</option>
             <option value="instagram">Instagram</option>
@@ -315,7 +326,7 @@ export default function UploadLogViewer({ currentUser, refreshTrigger }: UploadL
 
                 <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 font-mono font-bold">
                   <Clock size={11} />
-                  <span>{log.timestamp}</span>
+                  <span>{formatLogTimestamp(log.timestamp)}</span>
                 </div>
               </div>
 

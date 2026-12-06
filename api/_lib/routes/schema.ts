@@ -1,8 +1,26 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { sql, requireDb } from "../db.js";
 
-// DDL embebida (idempotente). Fuente: db/schema.sql
-const STATEMENTS: string[] = [
+/**
+ * Divide un archivo SQL en sentencias individuales limpiando comentarios `--`.
+ * Compartido entre db/schema.sql y el endpoint /api/run-schema.
+ */
+export function splitSqlStatements(sqlText: string): string[] {
+  const cleaned = sqlText
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("--"))
+    .join("\n");
+  return cleaned
+    .split(/;\s*(?:\n|$)/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// DDL embebida de respaldo (idéntica a db/schema.sql por si la lambda no incluye db/).
+export const EMBEDDED_STATEMENTS: string[] = [
   `CREATE TABLE IF NOT EXISTS content_items (
   id                   TEXT PRIMARY KEY,
   user_id              TEXT NOT NULL,
@@ -71,7 +89,7 @@ const STATEMENTS: string[] = [
   id          TEXT PRIMARY KEY,
   user_id     TEXT NOT NULL,
   name        TEXT NOT NULL,
-  color       TEXT NOT NULL DEFAULT '#6366f1',
+  color       TEXT NOT NULL DEFAULT 'indigo',
   description TEXT
 )`,
   `CREATE INDEX IF NOT EXISTS idx_content_channels_user ON content_channels(user_id)`,
@@ -103,7 +121,7 @@ const STATEMENTS: string[] = [
   `ALTER TABLE content_items ADD COLUMN IF NOT EXISTS time TEXT NOT NULL DEFAULT '10:00'`,
 ];
 
-const EXPECTED_TABLES = [
+export const EXPECTED_TABLES = [
   "content_items",
   "content_versions",
   "media_assets",
@@ -112,6 +130,20 @@ const EXPECTED_TABLES = [
   "connected_accounts",
   "publishing_logs",
 ];
+
+function loadSchemaStatements(): string[] {
+  const candidates = [
+    path.join(process.cwd(), "db", "schema.sql"),
+    path.resolve(process.cwd(), "CalendarVideos", "db", "schema.sql"),
+  ];
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      const parsed = splitSqlStatements(fs.readFileSync(file, "utf8"));
+      if (parsed.length > 0) return parsed;
+    }
+  }
+  return EMBEDDED_STATEMENTS;
+}
 
 export async function handleRunSchema(req: VercelRequest, res: VercelResponse) {
   const cronSecret = process.env.CRON_SECRET;
@@ -123,9 +155,10 @@ export async function handleRunSchema(req: VercelRequest, res: VercelResponse) {
   }
   if (!requireDb(res)) return;
 
+  const statements = loadSchemaStatements();
   const results: { index: number; ok: boolean; statement: string; error?: string }[] = [];
-  for (let i = 0; i < STATEMENTS.length; i++) {
-    const stmt = STATEMENTS[i];
+  for (let i = 0; i < statements.length; i++) {
+    const stmt = statements[i];
     try {
       await sql.query(stmt, []);
       results.push({ index: i + 1, ok: true, statement: stmt.slice(0, 60).replace(/\n/g, " ") });
@@ -149,8 +182,8 @@ export async function handleRunSchema(req: VercelRequest, res: VercelResponse) {
   const failed = results.filter((r) => !r.ok);
 
   res.json({
-    statementsOk: STATEMENTS.length - failed.length,
-    statementsTotal: STATEMENTS.length,
+    statementsOk: statements.length - failed.length,
+    statementsTotal: statements.length,
     failed,
     tables,
     missing,

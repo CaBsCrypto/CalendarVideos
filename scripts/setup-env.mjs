@@ -38,10 +38,11 @@ function vercel(cmdArgs) {
 }
 
 for (const { key, value } of pairs) {
-  console.log(`→ Agregando ${key} (Production)...`);
-  const r = runVercel(["env", "add", key, "production"], value + "\n");
+  console.log(`→ Configurando ${key} (Production)...`);
+  const r = runVercel(["env", "add", key, "production", "--force"], value + "\n");
   if (r.status !== 0) {
-    console.log(`  ${key}: ${(r.stdout + r.stderr).trim()}`);
+    console.error(`  FAIL ${key}: ${(r.stdout + r.stderr).trim()}`);
+    process.exit(r.status ?? 1);
   } else {
     console.log(`  ${key}: ✓`);
   }

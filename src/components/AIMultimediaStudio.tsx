@@ -25,7 +25,7 @@ import {
   Check
 } from "lucide-react";
 import { Platform, Format, ContentItem, MediaAsset, ContentChannel } from "../types";
-import { apiFetch } from "../api-client";
+import { apiFetch, createUniqueId } from "../api-client";
 
 interface AIMultimediaStudioProps {
   onAddMultipleItems: (items: ContentItem[]) => void;
@@ -122,10 +122,17 @@ export default function AIMultimediaStudio({
       };
 
       mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-        await handleAudioTranscribe(audioBlob);
-        // Stop all track nodes
-        stream.getTracks().forEach(track => track.stop());
+        const detectedMime =
+          mediaRecorder.mimeType ||
+          audioChunksRef.current[0]?.type ||
+          "audio/webm";
+        const audioBlob = new Blob(audioChunksRef.current, { type: detectedMime });
+        try {
+          await handleAudioTranscribe(audioBlob);
+        } finally {
+          // Stop all track nodes even if transcription fails
+          stream.getTracks().forEach(track => track.stop());
+        }
       };
 
       mediaRecorder.start();
@@ -152,40 +159,47 @@ export default function AIMultimediaStudio({
   };
 
   // Turn recorded blob into base64 and hit model transcribe endpoint
+  const readBlobAsDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (typeof reader.result === "string") resolve(reader.result);
+        else reject(new Error("No se pudo leer el archivo de audio grabado."));
+      };
+      reader.onerror = () => reject(reader.error || new Error("Error leyendo el audio."));
+      reader.readAsDataURL(blob);
+    });
+
   const handleAudioTranscribe = async (audioBlob: Blob) => {
     setIsTranscribing(true);
     setTranscribeError("");
     try {
-      const reader = new FileReader();
-      reader.readAsDataURL(audioBlob);
-      reader.onloadend = async () => {
-        const base64data = reader.result as string;
-        
-        const response = await apiFetch("/api/transcribe-audio", {
-          method: "POST",
-          body: JSON.stringify({
-            audioBytes: base64data,
-            mimeType: "audio/webm"
-          })
+      const base64data = await readBlobAsDataUrl(audioBlob);
+      const mimeType = audioBlob.type || "audio/webm";
+
+      const response = await apiFetch("/api/transcribe-audio", {
+        method: "POST",
+        body: JSON.stringify({
+          audioBytes: base64data,
+          mimeType,
+        })
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || "El servicio de transcripción retornó un error.");
+      }
+      if (data.error) throw new Error(data.error);
+
+      if (data.text) {
+        setTranscription(data.text);
+        setToast({
+          message: "📝 ¡Voz transcrita correctamente! Puedes editar las notas abajo.",
+          type: "success"
         });
-
-        if (!response.ok) {
-          throw new Error("El servicio de transcripción retornó un error.");
-        }
-
-        const data = await response.json();
-        if (data.error) throw new Error(data.error);
-
-        if (data.text) {
-          setTranscription(data.text);
-          setToast({
-            message: "📝 ¡Voz transcrita correctamente! Puedes editar las notas abajo.",
-            type: "success"
-          });
-        } else {
-          setTranscription("No se detectó ningún habla inteligible. Por favor redacta tus ideas directas o intenta grabar de nuevo.");
-        }
-      };
+      } else {
+        setTranscription("No se detectó ningún habla inteligible. Por favor redacta tus ideas directas o intenta grabar de nuevo.");
+      }
     } catch (err: any) {
       console.error(err);
       setTranscribeError(err.message || "Fallo en la transcripción por audio.");
@@ -202,7 +216,8 @@ export default function AIMultimediaStudio({
     setCommandResult(null);
 
     try {
-      const todayString = new Date().toISOString().split("T")[0];
+      const nowLocal = new Date();
+      const todayString = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, "0")}-${String(nowLocal.getDate()).padStart(2, "0")}`;
       const response = await apiFetch("/api/process-voice-command", {
         method: "POST",
         body: JSON.stringify({
@@ -239,7 +254,7 @@ export default function AIMultimediaStudio({
     if (!commandResult) return;
 
     const newItem: ContentItem = {
-      id: `voice-command-item-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+      id: createUniqueId("voice-command"),
       title: commandResult.title || "Publicación por Comando de Voz",
       idea: `Dictado por comandos: ${transcription.substring(0, 100)}...`,
       platform: (commandResult.platform || "linkedin") as Platform,
@@ -247,6 +262,7 @@ export default function AIMultimediaStudio({
       tone: campaignTone,
       framework: "Comando de Voz Directo",
       date: commandResult.date,
+      time: commandResult.time || "10:00",
       status: "scheduled",
       body: commandResult.body,
       imagePrompt: commandResult.imagePrompt,
@@ -335,10 +351,10 @@ export default function AIMultimediaStudio({
   const handleInjectToCalendar = () => {
     if (generatedCampaign.length === 0) return;
 
-    const itemsToInject: ContentItem[] = generatedCampaign.map((post, idx) => {
+    const itemsToInject: ContentItem[] = generatedCampaign.map((post) => {
       const absoluteDate = calculateAbsoluteDate(post.relativeDay);
       return {
-        id: `campaign-item-${Date.now()}-${idx}-${Math.random().toString(36).substr(2, 5)}`,
+        id: createUniqueId("campaign"),
         title: post.title,
         idea: `Idea dictada por voz: ${transcription.substring(0, 100)}...`,
         platform: (post.platform || "linkedin") as Platform,
@@ -346,6 +362,7 @@ export default function AIMultimediaStudio({
         tone: campaignTone,
         framework: "Estructura Libre",
         date: absoluteDate,
+        time: post.time || "10:00",
         status: "scheduled",
         body: post.body,
         imagePrompt: post.imagePrompt,

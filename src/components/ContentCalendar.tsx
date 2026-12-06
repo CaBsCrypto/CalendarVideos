@@ -68,7 +68,9 @@ export default function ContentCalendar({
 
   const getChannelColorCircle = (color: string) => {
     switch (color) {
-      case "indigo": return "bg-indigo-500";
+      case "indigo":
+      case "#6366f1":
+        return "bg-indigo-500";
       case "sky": return "bg-sky-500";
       case "amber": return "bg-amber-500";
       case "emerald": return "bg-emerald-500";

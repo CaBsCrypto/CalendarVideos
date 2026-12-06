@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS content_channels (
   id          TEXT PRIMARY KEY,
   user_id     TEXT NOT NULL,
   name        TEXT NOT NULL,
-  color       TEXT NOT NULL DEFAULT '#6366f1',
+  color       TEXT NOT NULL DEFAULT 'indigo',
   description TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_content_channels_user ON content_channels(user_id);
@@ -117,4 +117,5 @@ CREATE TABLE IF NOT EXISTS publishing_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_publishing_logs_user ON publishing_logs(user_id);
 
--- Migración si la tabla ya existe: ALTER TABLE content_items ADD COLUMN IF NOT EXISTS time TEXT NOT NULL DEFAULT '10:00';
+-- Migraciones idempotentes para tablas existentes
+ALTER TABLE content_items ADD COLUMN IF NOT EXISTS time TEXT NOT NULL DEFAULT '10:00';

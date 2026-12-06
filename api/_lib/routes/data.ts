@@ -288,7 +288,7 @@ export const handleChannels: Handler = async (req, res) => {
     if (!c?.id) { res.status(400).json({ error: "Falta id del canal" }); return; }
     const saved = await sql`
       INSERT INTO content_channels (id, user_id, name, color, description)
-      VALUES (${c.id}, ${userId}, ${c.name || ""}, ${c.color || "#6366f1"}, ${c.description ?? null})
+      VALUES (${c.id}, ${userId}, ${c.name || ""}, ${c.color || "indigo"}, ${c.description ?? null})
       ON CONFLICT (id) DO UPDATE SET
         name = EXCLUDED.name, color = EXCLUDED.color, description = EXCLUDED.description
       WHERE content_channels.user_id = ${userId}

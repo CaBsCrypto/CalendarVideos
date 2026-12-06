@@ -24,6 +24,7 @@ interface ContentTodoListProps {
   items: ContentItem[];
   onEditItem: (item: ContentItem) => void;
   onDeleteItem: (id: string) => void;
+  onBulkDeleteItems?: (ids: string[]) => void;
   onSaveItem: (item: ContentItem) => void;
   onStatusChange: (itemId: string, newStatus: Status) => void;
   teamMembers?: string[];
@@ -36,6 +37,7 @@ export default function ContentTodoList({
   items,
   onEditItem,
   onDeleteItem,
+  onBulkDeleteItems,
   onSaveItem,
   onStatusChange,
   teamMembers = []
@@ -211,18 +213,16 @@ export default function ContentTodoList({
     }
   };
 
-  // Bulk Delete
+  // Bulk Delete (una sola confirmación)
   const handleBulkDelete = () => {
     if (selectedItemIds.length === 0) return;
 
-    if (confirm(`🚨 ATENCIÓN TOTAL: ¿Seguro que deseas eliminar definitivamente estos ${selectedItemIds.length} borradores de la nube? Esta acción es irreversible.`)) {
-      selectedItemIds.forEach(id => {
-        // We bypass standard window.confirm wrapper inside original onDeleteItem by calling a customized loop
-        // However, to keep standard flow, we can invoke it. But invoking confirm 10 times is bad.
-        // Let's call standard deletes. Since App.tsx relies on onDeleteItem, we call the individual handle deletes on firebase directly?
-        // Let's call onDeleteItem, but warning the user first is sufficient.
-        onDeleteItem(id);
-      });
+    if (confirm(`🚨 ATENCIÓN TOTAL: ¿Seguro que deseas eliminar definitivamente estos ${selectedItemIds.length} borradores? Esta acción es irreversible.`)) {
+      if (onBulkDeleteItems) {
+        onBulkDeleteItems(selectedItemIds);
+      } else {
+        selectedItemIds.forEach(id => onDeleteItem(id));
+      }
       setSelectedItemIds([]);
     }
   };

@@ -307,6 +307,7 @@ export default function ContentCreator({
   const [frameworkId, setFrameworkId] = useState("aida");
   const [customInstructions, setCustomInstructions] = useState("");
   const [status, setStatus] = useState<ContentItem["status"]>("idea");
+  const [scheduledTime, setScheduledTime] = useState("10:00");
 
   // Output States (Gemini Response)
   const [titleOptions, setTitleOptions] = useState<string[]>([]);
@@ -575,7 +576,7 @@ export default function ContentCreator({
 
   const handleCreateChannelQuick = () => {
     if (!quickChannelName.trim()) return;
-    const newChanId = `canal-${Date.now()}`;
+    const newChanId = createUniqueId("canal");
     const newChan: ContentChannel = {
       id: newChanId,
       name: quickChannelName.trim(),
@@ -633,6 +634,7 @@ export default function ContentCreator({
       setImageUrl(activeItem.imageBytes || "");
       setTips(activeItem.tips || []);
       setStatus(activeItem.status);
+      setScheduledTime(activeItem.time || "10:00");
       setReachEstimate(activeItem.reachEstimate !== undefined ? activeItem.reachEstimate : "");
       setLikesEstimate(activeItem.likesEstimate !== undefined ? activeItem.likesEstimate : "");
       setSharesEstimate(activeItem.sharesEstimate !== undefined ? activeItem.sharesEstimate : "");
@@ -653,6 +655,7 @@ export default function ContentCreator({
       setPlatform("twitter");
       setFormat("thread");
       setTone("Educativo y Práctico");
+      setScheduledTime("10:00");
       setFrameworkId("aida");
       setCustomInstructions("");
       setBody("");
@@ -914,6 +917,7 @@ export default function ContentCreator({
     // Directly request save in parent tree for immediate reactive update
     const currentFramework = frameworks.find(f => f.id === frameworkId);
     onSaveItem({
+      ...activeItem,
       id: activeItem?.id || createUniqueId("content"),
       title: title || `Idea para ${platform}`,
       idea,
@@ -922,6 +926,7 @@ export default function ContentCreator({
       tone,
       framework: currentFramework ? currentFramework.name : "Automático",
       date: selectedDate,
+      time: scheduledTime,
       status,
       body,
       imagePrompt,
@@ -934,7 +939,8 @@ export default function ContentCreator({
       assignedTo: assignedTo || undefined,
       comments: updatedComments,
       channelId: channelId || undefined,
-      tags: tags
+      tags: tags,
+      publicationChecklist: publicationChecklist,
     });
   };
 
@@ -944,6 +950,7 @@ export default function ContentCreator({
 
     const currentFramework = frameworks.find(f => f.id === frameworkId);
     onSaveItem({
+      ...activeItem,
       id: activeItem?.id || createUniqueId("content"),
       title: title || `Idea para ${platform}`,
       idea,
@@ -952,6 +959,7 @@ export default function ContentCreator({
       tone,
       framework: currentFramework ? currentFramework.name : "Automático",
       date: selectedDate,
+      time: scheduledTime,
       status,
       body,
       imagePrompt,
@@ -964,7 +972,8 @@ export default function ContentCreator({
       assignedTo: assignedTo || undefined,
       comments: updatedComments,
       channelId: channelId || undefined,
-      tags: tags
+      tags: tags,
+      publicationChecklist: publicationChecklist,
     });
   };
 
@@ -1105,6 +1114,7 @@ export default function ContentCreator({
     const currentFramework = frameworks.find(f => f.id === frameworkId);
 
     onSaveItem({
+      ...activeItem,
       id: activeItem?.id || createUniqueId("content"),
       title,
       idea,
@@ -1113,6 +1123,7 @@ export default function ContentCreator({
       tone,
       framework: currentFramework ? currentFramework.name : "Automático",
       date: selectedDate,
+      time: scheduledTime,
       status,
       body,
       imagePrompt,
@@ -1337,9 +1348,19 @@ export default function ContentCreator({
           <span className="text-[10px] font-extrabold font-mono text-zinc-400 uppercase tracking-wider block mb-0.5">
             {activeItem ? "📝 MODO EDICIÓN DE PLAN" : "✨ NUEVA PLANIFICACIÓN AI"}
           </span>
-          <h3 className="text-base font-bold text-zinc-900 flex items-center gap-2">
+          <h3 className="text-base font-bold text-zinc-900 flex items-center gap-2 flex-wrap">
             <PenTool size={16} className="text-indigo-600" />
-            {selectedDate ? `Plan para: ${selectedDate}` : "Selecciona una fecha"}
+            <span>{selectedDate ? `Plan para: ${selectedDate}` : "Selecciona una fecha"}</span>
+            <label className="inline-flex items-center gap-1 text-[11px] font-mono font-bold text-zinc-600 bg-zinc-50 border border-zinc-200 rounded-lg px-2 py-0.5 ml-1">
+              <Clock size={12} className="text-indigo-500" />
+              <input
+                type="time"
+                value={scheduledTime}
+                onChange={(e) => setScheduledTime(e.target.value || "10:00")}
+                className="bg-transparent text-zinc-800 focus:outline-none cursor-pointer"
+                title="Hora programada para auto-publicación"
+              />
+            </label>
           </h3>
         </div>
         <div className="flex items-center gap-2 pr-10"> {/* Espacio reservado para evitar solapar con la X del overlay */}
@@ -4066,6 +4087,7 @@ export default function ContentCreator({
                         tone,
                         framework: currentFramework ? currentFramework.name : activeItem.framework,
                         date: selectedDate,
+                        time: scheduledTime,
                         body,
                         imagePrompt,
                         imageBytes: imageUrl,

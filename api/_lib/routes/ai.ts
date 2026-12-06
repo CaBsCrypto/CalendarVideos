@@ -489,6 +489,9 @@ export const handleProcessVoiceCommand: Handler = async (req, res) => {
     return;
   }
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const referenceDate = currentDate || todayIso;
+
   try {
     if (!access.useExternalAi) {
       throw new Error("Sesión requerida para IA en la nube (usando fallback local).");
@@ -497,10 +500,10 @@ export const handleProcessVoiceCommand: Handler = async (req, res) => {
 Tu objetivo es analizar un comando de voz transcrito del usuario (ej: "Programa un post de LinkedIn sobre IA para el próximo miércoles a las 10am") junto con la fecha actual del sistema, extraer los parámetros de programación y redactar el contenido adaptado correspondientemente.
 
 Debes extraer o deducir los siguientes campos:
-1. platform: Red social destinataria. Debe ser estrictamente una de: 'twitter', 'linkedin', 'youtube', 'tiktok', 'blog'. Si no se menciona ninguna, por defecto usa 'linkedin'.
+1. platform: Red social destinataria. Debe ser estrictamente una de: 'twitter', 'linkedin', 'youtube', 'tiktok', 'instagram', 'blog'. Si no se menciona ninguna, por defecto usa 'linkedin'.
 2. format: Formato del post. Debe ser estrictamente una de: 'thread', 'script', 'article', 'post', 'meme'. Si no se menciona ningún formato, por defecto usa 'post'.
 3. date: La fecha de programación calculada en formato 'YYYY-MM-DD'.
-   - Usa la fecha de referencia actual que es: "${currentDate || '2026-06-14'}".
+   - Usa la fecha de referencia actual que es: "${referenceDate}".
    - Si dice "mañana", calcula la fecha del día siguiente.
    - Si dice "próximo miércoles", calcula el primer miércoles que viene a partir de la fecha de referencia.
    - Si no se especifica ninguna fecha o momento, asume el día siguiente.
@@ -518,7 +521,7 @@ Analiza el siguiente comando o dictado del usuario:
 ${commandText}
 """
 
-Fecha de referencia de hoy: ${currentDate || "2026-06-14"}
+Fecha de referencia de hoy: ${referenceDate}
 Tono preferido (opcional): ${tone || "Profesional e Inspirador"}
 `;
 
@@ -527,7 +530,8 @@ Tono preferido (opcional): ${tone || "Profesional e Inspirador"}
   } catch (error: any) {
     console.error("Error processing voice command:", error);
 
-    const fallbackDate = currentDate || "2026-06-15";
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const fallbackDate = currentDate || tomorrow;
     res.status(200).json({
       platform: "linkedin",
       format: "post",
@@ -713,7 +717,8 @@ Debes responder ESTRICTAMENTE en formato JSON con la clave "trends": array de ob
 - suggestedIdeas (array de 2-3 strings con ganchos de alto CTR en español)
 No agregues preámbulo, marcas markdown, ni explicaciones adicionales.`;
 
-    const searchQuery = `Latest Twitter trending tech topics hashtags or LinkedIn popular discussions 2026 in category: "${activeCategory}"`;
+    const currentYear = new Date().getFullYear();
+    const searchQuery = `Latest Twitter trending tech topics hashtags or LinkedIn popular discussions ${currentYear} in category: "${activeCategory}"`;
 
     const { data, citations } = await chatSearchJson<{ trends: any[] }>({
       system: systemInstruction,
@@ -792,7 +797,8 @@ REGLAS OBLIGATORIAS:
 3. Asegurada frescura y relevancia correspondiente a tendencias recientes del año en curso.
 4. Responde ESTRICTAMENTE en formato JSON con las claves: recommendations (array de objetos con title, platform, format, idea, rationale) y trendingSourceContext (string de 1-2 oraciones en español resumiendo qué se descubrió en internet). No incluyas preámbulos ni marcas de formato markdown fuera del JSON.`;
 
-    const searchQuery = `Latest breaking news, hottest trends, popular tools or debates in 2026 related to: "${activeCategory}" ${trainingContext ? `with target focus on: ${trainingContext}` : ""}`;
+    const currentYear = new Date().getFullYear();
+    const searchQuery = `Latest breaking news, hottest trends, popular tools or debates in ${currentYear} related to: "${activeCategory}" ${trainingContext ? `with target focus on: ${trainingContext}` : ""}`;
 
     const prompt = `
 Analiza la siguiente información de la marca:

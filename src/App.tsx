@@ -43,6 +43,24 @@ const defaultTeamMembers = [
   "Edu (Growth Marketing)"
 ];
 
+const MAX_INLINE_BASE64_LEN = 50_000;
+
+function safeSetLocalStorage(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    console.warn(`⚠️ No se pudo guardar '${key}' en localStorage (posible cuota excedida):`, err);
+    return false;
+  }
+}
+
+function parseLocalDate(dateStr: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
 export default function App({ currentUser, authLoading, onLogin, onLogout }: AppAuthProps) {
   // Load initially planned content from localStorage or fallback to defaults
   const [items, setItems] = useState<ContentItem[]>(() => {
@@ -71,7 +89,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
 
   // Save teammate list to local state
   useEffect(() => {
-    localStorage.setItem("planner_team_members", JSON.stringify(teamMembers));
+    safeSetLocalStorage("planner_team_members", JSON.stringify(teamMembers));
   }, [teamMembers]);
 
   // Ref para evitar re-sincronizar la misma sesión múltiples veces
@@ -114,7 +132,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
 
   // Sync to localStorage
   useEffect(() => {
-    localStorage.setItem("planner_notifications", JSON.stringify(notifications));
+    safeSetLocalStorage("planner_notifications", JSON.stringify(notifications));
   }, [notifications]);
 
   const addNotification = (title: string, message: string, type: "warning" | "info" | "success" | "danger", itemId?: string) => {
@@ -176,11 +194,11 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
     items.forEach(item => {
       // 1. Scheduled near publication checks
       if (item.status === "scheduled" && item.date) {
-        const itemDateStr = item.date;
-        const itemDate = new Date(itemDateStr);
-        const todayDate = new Date(todayStr);
+        const itemDate = parseLocalDate(item.date);
+        const todayDate = parseLocalDate(todayStr);
+        if (!itemDate || !todayDate) return;
         const diffTime = itemDate.getTime() - todayDate.getTime();
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
         
         if (diffDays === 0) {
           addNotification(
@@ -248,7 +266,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
   const [activeChannelId, setActiveChannelId] = useState<string>("All"); // "All" means show everything!
 
   useEffect(() => {
-    localStorage.setItem("planner_content_channels", JSON.stringify(channels));
+    safeSetLocalStorage("planner_content_channels", JSON.stringify(channels));
   }, [channels]);
 
   // Active Main Panel View (Calendar vs Kanban vs Media Gallery vs Todo List)
@@ -300,13 +318,28 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
     ];
   });
 
-  // Sync state to localStorage on any state modification
+  // Sync state to localStorage on any state modification (con respaldo si se excede cuota por imágenes base64)
   useEffect(() => {
-    localStorage.setItem("planner_content_items", JSON.stringify(items));
+    if (!safeSetLocalStorage("planner_content_items", JSON.stringify(items))) {
+      const compactItems = items.map((item) => ({
+        ...item,
+        imageBytes:
+          item.imageBytes && item.imageBytes.startsWith("data:") && item.imageBytes.length > MAX_INLINE_BASE64_LEN
+            ? undefined
+            : item.imageBytes,
+        videoBytes: undefined,
+      }));
+      safeSetLocalStorage("planner_content_items", JSON.stringify(compactItems));
+    }
   }, [items]);
 
   useEffect(() => {
-    localStorage.setItem("planner_media_assets", JSON.stringify(mediaAssets));
+    if (!safeSetLocalStorage("planner_media_assets", JSON.stringify(mediaAssets))) {
+      const compactAssets = mediaAssets.filter(
+        (a) => !(a.url.startsWith("data:") && a.url.length > MAX_INLINE_BASE64_LEN)
+      );
+      safeSetLocalStorage("planner_media_assets", JSON.stringify(compactAssets));
+    }
   }, [mediaAssets]);
 
   // Carga inicial desde la nube (Neon) al iniciar sesión.
@@ -453,7 +486,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
   const [trendingSourceContext, setTrendingSourceContext] = useState<string>("");
 
   useEffect(() => {
-    localStorage.setItem("planner_brand_context", brandContext);
+    safeSetLocalStorage("planner_brand_context", brandContext);
   }, [brandContext]);
 
   const handleFetchRecommendations = async () => {
@@ -693,6 +726,28 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
     }
   };
 
+  // Handle bulk deletion without N consecutive confirm dialogs
+  const handleBulkDeleteItems = (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setItems((prev) => prev.filter((i) => !idSet.has(i.id)));
+    setActiveItem((curr) => (curr && idSet.has(curr.id) ? null : curr));
+
+    if (currentUser) {
+      Promise.allSettled(ids.map((id) => api.deleteItem(id))).then(() => {
+        setToast({
+          message: `🗑️ ${ids.length} publicaciones eliminadas de la nube.`,
+          type: "info"
+        });
+      });
+    } else {
+      setToast({
+        message: `🗑️ ${ids.length} publicaciones eliminadas de la agenda.`,
+        type: "info"
+      });
+    }
+  };
+
   // Quick creating action from blank calendar cell clicked
   const handleQuickAdd = (date: string) => {
     setSelectedDate(date);
@@ -871,7 +926,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Firebase Auth Account Information Panel */}
+            {/* Privy Auth Account Information Panel */}
             {authLoading ? (
               <div className="text-zinc-400 text-[10px] animate-pulse flex items-center gap-1.5 font-mono font-bold bg-zinc-50 border border-zinc-200 py-1.5 px-3 rounded-xl select-none">
                 <span className="h-2 w-2 rounded-full bg-zinc-300 animate-ping" />
@@ -1483,6 +1538,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
                 items={filteredItems}
                 onEditItem={handleEditItem}
                 onDeleteItem={handleDeleteItem}
+                onBulkDeleteItems={handleBulkDeleteItems}
                 onSaveItem={handleSaveItem}
                 onStatusChange={handleStatusChange}
                 teamMembers={teamMembers}

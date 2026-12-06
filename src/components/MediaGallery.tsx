@@ -117,19 +117,10 @@ export default function MediaGallery({
         setAiSuggestions([]);
       }, 1500);
     } catch (err: any) {
-      console.error("Canvas rendering fallback activated:", err);
-      // Fallback: Save with original url but adding custom title
-      const desc = `[Meme] T: ${memeTopText || 'Sin texto'} / B: ${memeBottomText || 'Sin texto'}`;
-      onAddAsset(desc, memeAsset.url);
-      setMemeSaveSuccess(true);
-      setTimeout(() => {
-        setMemeSaveSuccess(false);
-        setMemeAsset(null);
-        setMemeTopText("");
-        setMemeBottomText("");
-        setMemeTheme("");
-        setAiSuggestions([]);
-      }, 1500);
+      console.error("Error renderizando meme en canvas (posible restricción CORS de la imagen):", err);
+      setMemeTextError(
+        "No se pudo renderizar el meme sobre esta imagen externa (restricción CORS del navegador). Prueba con una imagen generada con IA o subida localmente."
+      );
     } finally {
       setIsSavingMeme(false);
     }
