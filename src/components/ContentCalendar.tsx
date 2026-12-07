@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { ContentItem, Platform, ContentChannel } from "../types";
+import { getTodayDateString } from "../utils/dates";
 import { 
   ChevronLeft, 
   ChevronRight, 
@@ -111,14 +112,7 @@ export default function ContentCalendar({
     setEditingChannelId(null);
   };
 
-  // Get today's local date string (YYYY-MM-DD)
-  const getTodayDateString = () => {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  };
+  // Fecha actual local provista por src/utils/dates.ts
 
   const todayStr = getTodayDateString();
   const todayDateObj = new Date();

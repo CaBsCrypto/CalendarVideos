@@ -1,13 +1,10 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { sql, requireDb } from "../db.js";
 import { decryptCredentials } from "../crypto.js";
-import { publishToTwitter, type TwitterCredentials } from "../social/twitter.js";
-import { publishToLinkedIn, type LinkedInCredentials } from "../social/linkedin.js";
-import { publishToYouTube, type YouTubeCredentials } from "../social/youtube.js";
-import { publishToInstagram, type InstagramCredentials } from "../social/instagram.js";
-import { publishToTikTok, type TikTokCredentials } from "../social/tiktok.js";
+import { publishToSocialPlatform } from "../social/publisher.js";
 
 const MAX_ITEMS_PER_RUN = 50;
+const CRON_SUPPORTED_PLATFORMS = new Set(["twitter", "linkedin", "youtube", "tiktok", "instagram"]);
 
 /**
  * Formatea `now` en la zona horaria indicada como `{ date: "YYYY-MM-DD", time: "HH:MM" }`.
@@ -17,7 +14,7 @@ export function getDateTimeInZone(
   now: Date,
   timeZone: string = process.env.DEFAULT_TIMEZONE || "UTC"
 ): { date: string; time: string } {
-  let tz = timeZone || "UTC";
+  const tz = timeZone || "UTC";
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: tz,
@@ -36,7 +33,6 @@ export function getDateTimeInZone(
       time: `${hour}:${map.minute}`,
     };
   } catch {
-    // Fallback seguro a UTC si la zona horaria no es válida
     const iso = now.toISOString();
     return { date: iso.slice(0, 10), time: iso.slice(11, 16) };
   }
@@ -94,6 +90,44 @@ export async function handleCronPublishDue(req: VercelRequest, res: VercelRespon
 
   for (const item of dueItems) {
     const { id, title, platform, format, body, user_id } = item;
+
+    if (!CRON_SUPPORTED_PLATFORMS.has(platform)) {
+      results.push({
+        itemId: id,
+        title,
+        platform,
+        status: "skipped",
+        message: `Plataforma ${platform} no soportada en cron`,
+      });
+      continue;
+    }
+
+    const videoBytes = item.video_bytes || (isVideoDataUrl(item.image_bytes) ? item.image_bytes : undefined);
+    const videoUrl = isPublicHttpUrl(item.video_url) ? item.video_url : undefined;
+    const imageUrl = !videoUrl && isPublicHttpUrl(item.image_bytes) ? item.image_bytes : undefined;
+
+    if ((platform === "youtube" || platform === "tiktok") && !videoBytes) {
+      results.push({
+        itemId: id,
+        title,
+        platform,
+        status: "skipped",
+        message: `${platform} requiere archivo de video (videoBytes); las imágenes no son válidas en cron`,
+      });
+      continue;
+    }
+
+    if (platform === "instagram" && !imageUrl && !videoUrl) {
+      results.push({
+        itemId: id,
+        title,
+        platform,
+        status: "skipped",
+        message: "Instagram requiere imageUrl o videoUrl pública HTTPS (no base64) para auto-publicar",
+      });
+      continue;
+    }
+
     try {
       const accountRows = await sql`
         SELECT * FROM connected_accounts
@@ -106,87 +140,19 @@ export async function handleCronPublishDue(req: VercelRequest, res: VercelRespon
         continue;
       }
 
-      const credentials: Record<string, any> = decryptCredentials(account.credentials);
-      let pubId = "";
-
-      if (platform === "twitter") {
-        const result = await publishToTwitter(credentials as TwitterCredentials, {
-          text: body || "",
-          isThread: format === "thread",
-        });
-        pubId = result.publicationId;
-      } else if (platform === "linkedin") {
-        const result = await publishToLinkedIn(credentials as LinkedInCredentials, {
-          text: body || "",
-        });
-        pubId = result.publicationId;
-      } else if (platform === "youtube") {
-        const videoBytes = item.video_bytes || (isVideoDataUrl(item.image_bytes) ? item.image_bytes : null);
-        if (!videoBytes) {
-          results.push({
-            itemId: id,
-            title,
-            platform,
-            status: "skipped",
-            message: "YouTube requiere archivo de video (videoBytes); las imágenes no son válidas en cron",
-          });
-          continue;
-        }
-        const result = await publishToYouTube(credentials as YouTubeCredentials, {
-          title: title || "Video sin título",
-          description: body || "",
-          videoBytes,
-          privacyStatus: "private",
-        });
-        pubId = result.publicationId;
-      } else if (platform === "tiktok") {
-        const videoBytes = item.video_bytes || (isVideoDataUrl(item.image_bytes) ? item.image_bytes : null);
-        if (!videoBytes) {
-          results.push({
-            itemId: id,
-            title,
-            platform,
-            status: "skipped",
-            message: "TikTok requiere archivo de video (videoBytes); las imágenes no son válidas en cron",
-          });
-          continue;
-        }
-        const result = await publishToTikTok(credentials as TikTokCredentials, {
-          title: title || "Video sin título",
-          description: body || "",
-          videoBytes,
-          privacyLevel: "SELF_ONLY",
-        });
-        pubId = result.publicationId;
-      } else if (platform === "instagram") {
-        const videoUrl = isPublicHttpUrl(item.video_url) ? item.video_url : undefined;
-        const imageUrl = !videoUrl && isPublicHttpUrl(item.image_bytes) ? item.image_bytes : undefined;
-        if (!imageUrl && !videoUrl) {
-          results.push({
-            itemId: id,
-            title,
-            platform,
-            status: "skipped",
-            message: "Instagram requiere imageUrl o videoUrl pública HTTPS (no base64) para auto-publicar",
-          });
-          continue;
-        }
-        const result = await publishToInstagram(credentials as InstagramCredentials, {
-          caption: body || "",
-          imageUrl,
-          videoUrl,
-        });
-        pubId = result.publicationId;
-      } else {
-        results.push({
-          itemId: id,
-          title,
-          platform,
-          status: "skipped",
-          message: `Plataforma ${platform} no soportada en cron`,
-        });
-        continue;
-      }
+      const credentials = decryptCredentials(account.credentials);
+      const outcome = await publishToSocialPlatform({
+        platform,
+        title,
+        body: body || "",
+        format,
+        accountName: account.channel_name,
+        credentials,
+        videoBytes,
+        imageUrl,
+        videoUrl,
+        allowDemo: false,
+      });
 
       await sql`
         UPDATE content_items
@@ -198,10 +164,16 @@ export async function handleCronPublishDue(req: VercelRequest, res: VercelRespon
       await sql`
         INSERT INTO publishing_logs (id, user_id, item_id, post_title, platform, status, message, timestamp, publication_id, account_name)
         VALUES (${logId}, ${user_id}, ${id}, ${title || ""}, ${platform}, 'success',
-          ${`Publicado automáticamente por cron en ${platform}`}, ${now.toISOString()}, ${pubId}, ${account.channel_name})
+          ${`Publicado automáticamente por cron en ${platform}`}, ${now.toISOString()}, ${outcome.publicationId}, ${account.channel_name})
       `;
 
-      results.push({ itemId: id, title, platform, status: "published", message: `Publicado como ${pubId}` });
+      results.push({
+        itemId: id,
+        title,
+        platform,
+        status: "published",
+        message: `Publicado como ${outcome.publicationId}`,
+      });
     } catch (err: any) {
       // Mover a 'needs_review' para evitar reintentos infinitos y alertar al usuario en la UI
       await sql`

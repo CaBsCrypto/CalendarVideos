@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { Platform, Format, ContentItem, MediaAsset, ContentChannel } from "../types";
 import { apiFetch, createUniqueId } from "../api-client";
+import { getTodayDateString } from "../utils/dates";
 
 interface AIMultimediaStudioProps {
   onAddMultipleItems: (items: ContentItem[]) => void;
@@ -216,8 +217,7 @@ export default function AIMultimediaStudio({
     setCommandResult(null);
 
     try {
-      const nowLocal = new Date();
-      const todayString = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, "0")}-${String(nowLocal.getDate()).padStart(2, "0")}`;
+      const todayString = getTodayDateString();
       const response = await apiFetch("/api/process-voice-command", {
         method: "POST",
         body: JSON.stringify({

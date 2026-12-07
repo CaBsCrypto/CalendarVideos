@@ -22,30 +22,41 @@ api/
   [...slug].ts        → Función serverless catch-all (router principal)
   _cron.ts            → Entrada dedicada para Vercel Cron (/api/cron/publish-due)
   _lib/
-    db.ts             → cliente Neon Postgres
-    auth.ts           → verificación de tokens Privy
+    db.ts             → cliente Neon Postgres (lazy) + guard 503
+    auth.ts           → verificación de tokens Privy + control de acceso IA
+    crypto.ts         → cifrado AES-256-GCM y enmascarado de credenciales
+    rate-limit.ts     → rate limiting por usuario/IP
     openrouter.ts     → cliente OpenRouter + Groq Whisper
     fallbacks.ts      → motores locales offline (la app nunca se rompe)
     routes/
-      ai.ts           → 14 endpoints de IA y publicación manual
-      data.ts         → CRUD de datos (items, versiones, assets, canales, equipo, cuentas, logs)
-      cron.ts         → auto-publicación programada de posts vencidos
+      ai.ts           → barrel modular de endpoints de IA y publicación
+      ai-content.ts   → generación, transformación, voz y campañas
+      ai-media.ts     → imágenes, memes y transcripción Whisper
+      ai-insights.ts  → tono, SEO, tendencias, recomendaciones y KPIs
+      publish.ts      → publicación manual autenticada con descifrado server-side
+      data.ts         → CRUD aislado por usuario (items, versiones, assets, canales, equipo, cuentas, logs)
+      cron.ts         → auto-publicación programada por zona horaria IANA
       schema.ts       → ejecución idempotente del DDL vía /api/run-schema
     social/
-      twitter.ts      → publicación en X/Twitter (OAuth 1.0a)
+      publisher.ts    → motor unificado de publicación social (manual + cron)
+      twitter.ts      → publicación de tweets e hilos en X/Twitter (OAuth 1.0a)
       linkedin.ts     → publicación en LinkedIn
-      youtube.ts      → subida de videos en YouTube
-      instagram.ts    → publicación en Instagram Graph API
-      tiktok.ts       → subida de videos en TikTok
+      youtube.ts      → subida binaria multipart de videos en YouTube
+      instagram.ts    → publicación de fotos y Reels en Instagram Graph API v21
+      tiktok.ts       → subida de videos en TikTok Content Posting API v2
 db/
   schema.sql          → DDL de las 7 tablas en Neon Postgres
 scripts/
-  run-schema.mjs      → aplica db/schema.sql y verifica las 7 tablas
+  run-schema.mjs      → aplica db/schema.sql con @neondatabase/serverless y verifica las 7 tablas
   smoke.mjs           → smoke-test de regresión contra la API desplegada
-  setup-env.mjs       → carga variables de entorno en Vercel Production y redeploya
+  setup-env.mjs       → carga variables de entorno en Vercel Production (--force) y redeploya
+tests/
+  api.test.ts         → suite de pruebas unitarias (seguridad, conectores sociales, cron y DDL)
 src/
-  api-client.ts       → fetch autenticado desde el frontend
-  main.tsx            → PrivyProvider + puente de usuario
+  api-client.ts       → fetch autenticado (`apiFetch`) y generador de IDs únicos
+  constants/          → checklists y plantillas por plataforma
+  utils/              → utilidades compartidas de fechas y `localStorage` seguro
+  main.tsx            → PrivyProvider + puente de usuario (sin race condition)
   App.tsx             → estado global (optimista: local + nube)
   components/         → vistas (Calendario, Kanban, Creador IA, Galería, Conexiones, Logs)
 ```
@@ -63,6 +74,8 @@ src/
    - `VITE_PRIVY_APP_ID` / `PRIVY_APP_ID` / `PRIVY_APP_SECRET` → https://dashboard.privy.io
    - `GROQ_API_KEY` → https://console.groq.com/keys
    - `CRON_SECRET` → secreto aleatorio para proteger `/api/cron/publish-due` y `/api/run-schema`
+   - `CREDENTIALS_ENCRYPTION_KEY` → clave secreta para cifrar credenciales sociales en Neon (AES-256-GCM)
+   - `DEFAULT_TIMEZONE` → zona horaria IANA para el cron (ej. `America/Argentina/Buenos_Aires`, default `UTC`)
 
 3. **Crear las tablas** (una sola vez):
    ```bash
@@ -76,9 +89,10 @@ src/
    npm run dev       # = vercel dev (frontend + funciones /api)
    ```
 
-5. **Verificación (lint, build y smoke test)**
+5. **Verificación (lint, tests, build y smoke test)**
    ```bash
    npm run lint      # tsc --noEmit
+   npm test          # pruebas unitarias (seguridad, conectores sociales, cron, DDL)
    npm run build     # vite build
    npm run smoke     # verifica endpoints contra producción (o pasa una BASE_URL)
    ```

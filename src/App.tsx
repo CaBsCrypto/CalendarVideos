@@ -34,6 +34,8 @@ import {
 
 import { api, apiFetch, createUniqueId } from "./api-client";
 import type { AppAuthProps } from "./main";
+import { getTodayDateString, parseLocalDate } from "./utils/dates";
+import { MAX_INLINE_BASE64_LEN, safeSetLocalStorage } from "./utils/storage";
 
 const defaultTeamMembers = [
   "Sofi (Copywriter)",
@@ -42,24 +44,6 @@ const defaultTeamMembers = [
   "Lucía (Social Lead)",
   "Edu (Growth Marketing)"
 ];
-
-const MAX_INLINE_BASE64_LEN = 50_000;
-
-function safeSetLocalStorage(key: string, value: string): boolean {
-  try {
-    localStorage.setItem(key, value);
-    return true;
-  } catch (err) {
-    console.warn(`⚠️ No se pudo guardar '${key}' en localStorage (posible cuota excedida):`, err);
-    return false;
-  }
-}
-
-function parseLocalDate(dateStr: string): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  if (!m) return null;
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-}
 
 export default function App({ currentUser, authLoading, onLogin, onLogout }: AppAuthProps) {
   // Load initially planned content from localStorage or fallback to defaults
@@ -95,16 +79,7 @@ export default function App({ currentUser, authLoading, onLogin, onLogout }: App
   // Ref para evitar re-sincronizar la misma sesión múltiples veces
   const syncedUserIdRef = useRef<string | null>(null);
 
-  // Today is calculated dynamically based on local user / system date
-  const getTodayDateString = () => {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  };
-
-  const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayDateString());
   const [activeItem, setActiveItem] = useState<ContentItem | null>(null);
   const [platformFilter, setPlatformFilter] = useState<string | null>(null);
   const [selectedFilterTags, setSelectedFilterTags] = useState<string[]>([]);

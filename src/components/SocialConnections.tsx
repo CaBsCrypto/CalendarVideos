@@ -71,6 +71,39 @@ export default function SocialConnections({
   const [isMultiSelectMode, setIsMultiSelectMode] = useState(false);
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [isPublishingSelected, setIsPublishingSelected] = useState(false);
+
+  // Adjuntos temporales por post para publicación real desde la cola
+  // (video local <= 3 MB para YouTube/TikTok, o URL pública HTTPS para Instagram)
+  const [itemVideoAttachments, setItemVideoAttachments] = useState<Record<string, { dataUrl: string; mimeType: string; name: string }>>({});
+  const [itemPublicMediaUrls, setItemPublicMediaUrls] = useState<Record<string, string>>({});
+
+  const MAX_VIDEO_BYTES = 3 * 1024 * 1024; // ~3 MB (4 MB base64 = límite Vercel Serverless)
+
+  const handleAttachVideoFile = (itemId: string, file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith("video/")) {
+      setToast({ message: "⚠️ Selecciona un archivo de video válido (MP4, WebM, MOV).", type: "info" });
+      return;
+    }
+    if (file.size > MAX_VIDEO_BYTES) {
+      setToast({
+        message: "⚠️ El video supera los 3 MB (límite de subida directa en Vercel). Comprímelo o usa un clip corto.",
+        type: "info",
+      });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") {
+        setItemVideoAttachments((prev) => ({
+          ...prev,
+          [itemId]: { dataUrl: reader.result as string, mimeType: file.type || "video/mp4", name: file.name },
+        }));
+        setToast({ message: `🎬 Video "${file.name}" adjuntado y listo para publicar.`, type: "success" });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
   
   // Real-time server upload simulation log
   const [serverLogs, setServerLogs] = useState<string[]>([
@@ -289,14 +322,23 @@ export default function SocialConnections({
 
     try {
       const mediaPayload: Record<string, string | undefined> = {};
+      const attachedVideo = itemVideoAttachments[item.id];
+      const overridePublicUrl = (itemPublicMediaUrls[item.id] || "").trim();
+
       if (item.platform === "instagram") {
-        if (item.videoUrl && /^https?:\/\//i.test(item.videoUrl)) {
-          mediaPayload.videoUrl = item.videoUrl;
-        } else if (item.imageBytes && /^https?:\/\//i.test(item.imageBytes)) {
-          mediaPayload.imageUrl = item.imageBytes;
+        const candidateUrl = overridePublicUrl || item.videoUrl || (item.imageBytes && /^https?:\/\//i.test(item.imageBytes) ? item.imageBytes : "");
+        if (candidateUrl && /^https?:\/\//i.test(candidateUrl)) {
+          if (/\.(mp4|mov|webm)(\?.*)?$/i.test(candidateUrl) || (item.videoUrl && candidateUrl === item.videoUrl)) {
+            mediaPayload.videoUrl = candidateUrl;
+          } else {
+            mediaPayload.imageUrl = candidateUrl;
+          }
         }
       } else if (item.platform === "youtube" || item.platform === "tiktok") {
-        if (item.videoBytes) {
+        if (attachedVideo) {
+          mediaPayload.videoBytes = attachedVideo.dataUrl;
+          mediaPayload.videoMimeType = attachedVideo.mimeType;
+        } else if (item.videoBytes) {
           mediaPayload.videoBytes = item.videoBytes;
         } else if (item.imageBytes && /^data:video\//i.test(item.imageBytes)) {
           mediaPayload.videoBytes = item.imageBytes;
@@ -1158,6 +1200,46 @@ export default function SocialConnections({
                         <div className="text-[10.5px] text-zinc-550 leading-relaxed font-semibold line-clamp-2">
                           {item.body || "Sin cuerpo de texto."}
                         </div>
+
+                        {/* Adjunto multimedia requerido para YouTube/TikTok (video) o Instagram (URL pública) */}
+                        {item.status !== "published" && (item.platform === "youtube" || item.platform === "tiktok") && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center justify-between gap-2 bg-white border border-zinc-200 rounded-xl px-2.5 py-1.5 text-[10px]"
+                          >
+                            <span className="text-zinc-600 font-bold truncate">
+                              {itemVideoAttachments[item.id]
+                                ? `🎬 ${itemVideoAttachments[item.id].name}`
+                                : "🎬 Adjuntar video MP4/WebM (≤3 MB)"}
+                            </span>
+                            <label className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-extrabold rounded-lg cursor-pointer shrink-0">
+                              <span>{itemVideoAttachments[item.id] ? "Cambiar" : "Elegir"}</span>
+                              <input
+                                type="file"
+                                accept="video/mp4,video/webm,video/quicktime"
+                                className="hidden"
+                                onChange={(e) => handleAttachVideoFile(item.id, e.target.files?.[0] || null)}
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {item.status !== "published" && item.platform === "instagram" && (
+                          <div onClick={(e) => e.stopPropagation()} className="flex flex-col gap-1">
+                            <input
+                              type="url"
+                              value={
+                                itemPublicMediaUrls[item.id] ??
+                                (item.imageBytes && /^https?:\/\//i.test(item.imageBytes) ? item.imageBytes : "")
+                              }
+                              onChange={(e) =>
+                                setItemPublicMediaUrls((prev) => ({ ...prev, [item.id]: e.target.value }))
+                              }
+                              placeholder="URL pública HTTPS de imagen o video (.mp4) para Instagram..."
+                              className="w-full text-[10px] font-mono bg-white border border-zinc-200 rounded-xl px-2.5 py-1.5 focus:ring-1 focus:ring-indigo-500 focus:outline-none"
+                            />
+                          </div>
+                        )}
 
                         <div className="flex items-center justify-between border-t border-zinc-100 pt-2 text-[10px]">
                           <span className="text-zinc-500 font-mono font-bold">

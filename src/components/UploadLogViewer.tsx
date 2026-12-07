@@ -13,6 +13,7 @@ import {
   Cpu
 } from "lucide-react";
 import { api } from "../api-client";
+import { formatLogTimestamp } from "../utils/dates";
 
 export interface PublishingLog {
   id: string;
@@ -30,22 +31,6 @@ export interface PublishingLog {
 interface UploadLogViewerProps {
   currentUser: any;
   refreshTrigger?: number;
-}
-
-function formatLogTimestamp(raw: string): string {
-  if (!raw) return "";
-  const parsed = Date.parse(raw);
-  if (!Number.isNaN(parsed)) {
-    return new Date(parsed).toLocaleDateString("es-ES", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  }
-  return raw;
 }
 
 // Global helper to append a log from anywhere
