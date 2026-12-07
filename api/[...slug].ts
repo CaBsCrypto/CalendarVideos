@@ -3,6 +3,7 @@ import * as ai from "./_lib/routes/ai.js";
 import * as data from "./_lib/routes/data.js";
 import { handleCronPublishDue } from "./_lib/routes/cron.js";
 import { handleRunSchema } from "./_lib/routes/schema.js";
+import { handleUploadToken, handleUploadMedia } from "./_lib/routes/media.js";
 
 /**
  * ÚNICA función serverless (catch-all) para toda la API.
@@ -36,6 +37,8 @@ const aiPostRoutes: Record<string, Handler> = {
   "/recommendations": ai.handleRecommendations,
   "/estimate-kpis": ai.handleEstimateKpis,
   "/publish-content": ai.handlePublishContent,
+  "/upload-token": handleUploadToken,
+  "/upload-media": handleUploadMedia,
 };
 
 // Endpoints de datos (GET/POST/DELETE) contra Neon

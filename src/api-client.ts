@@ -1,3 +1,5 @@
+import { upload } from "@vercel/blob/client";
+
 /**
  * Cliente de datos del frontend → API serverless (Neon via /api/*).
  * Adjunta automáticamente el access token de Privy si hay sesión.
@@ -10,6 +12,15 @@ let tokenGetter: (() => Promise<string | null>) | null = null;
 /** Lo registra main.tsx con el getAccessToken de Privy. */
 export function setTokenGetter(fn: (() => Promise<string | null>) | null) {
   tokenGetter = fn;
+}
+
+export async function getAuthToken(): Promise<string | null> {
+  if (!tokenGetter) return null;
+  try {
+    return await tokenGetter();
+  } catch {
+    return null;
+  }
 }
 
 /** Genera IDs únicos por usuario/sesión para evitar colisiones de PK en Neon. */
@@ -30,16 +41,52 @@ export async function apiFetch(url: string, options: RequestInit = {}): Promise<
     ...(options.headers as Record<string, string> || {}),
   };
 
-  if (tokenGetter) {
-    try {
-      const token = await tokenGetter();
-      if (token) headers["Authorization"] = `Bearer ${token}`;
-    } catch {
-      // sin token → el backend aplicará la política de sesión/fallback
-    }
-  }
+  const token = await getAuthToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
 
   return fetch(url, { ...options, headers });
+}
+
+/**
+ * Sube un video o imagen directamente desde el navegador a Vercel Blob
+ * (sin pasar por el límite de 4.5 MB de funciones serverless; soporta hasta 250 MB).
+ */
+export async function uploadMediaToBlob(
+  file: File,
+  opts?: { onProgress?: (percentage: number) => void }
+): Promise<{ url: string; contentType: string; pathname: string }> {
+  const token = await getAuthToken();
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "media.mp4";
+  const pathname = `uploads/${Date.now()}-${safeName}`;
+
+  const blob = await upload(pathname, file, {
+    access: "public",
+    handleUploadUrl: "/api/upload-token",
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    multipart: file.size > 5 * 1024 * 1024,
+    onUploadProgress: opts?.onProgress
+      ? (e) => opts.onProgress?.(Math.round(e.percentage))
+      : undefined,
+  });
+
+  return {
+    url: blob.url,
+    contentType: blob.contentType || file.type || "application/octet-stream",
+    pathname: blob.pathname,
+  };
+}
+
+/**
+ * Promueve un data URL base64 (ej. imagen generada con IA) a URL HTTPS pública en Vercel Blob.
+ */
+export async function promoteDataUrlToBlob(
+  dataUrl: string,
+  filename?: string
+): Promise<{ url: string; contentType: string; pathname: string }> {
+  return authedFetch("/api/upload-media", {
+    method: "POST",
+    body: JSON.stringify({ dataUrl, filename }),
+  });
 }
 
 async function authedFetch<T = any>(url: string, options: RequestInit = {}): Promise<T> {

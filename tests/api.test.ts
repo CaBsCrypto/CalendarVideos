@@ -265,6 +265,112 @@ describe("Social Connectors & Unified Publisher", () => {
     }
   });
 
+  it("uploads YouTube videos from public videoUrl via Resumable Upload API", async () => {
+    const { publishToYouTube } = await importApi("social/youtube.ts");
+    const videoData = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x80, 0xff, 0x42]);
+    const origFetch = globalThis.fetch;
+    const calls: Array<{ url: string; method: string; headers?: any; body?: any }> = [];
+
+    globalThis.fetch = (async (url: any, init: any = {}) => {
+      const u = String(url);
+      calls.push({ url: u, method: init.method || "GET", headers: init.headers, body: init.body });
+      if (u === "https://test.public.blob.vercel-storage.com/clip.mp4") {
+        return new Response(videoData, { status: 200, headers: { "content-type": "video/mp4" } });
+      }
+      if (u.includes("uploadType=resumable")) {
+        return new Response("", {
+          status: 200,
+          headers: { location: "https://www.googleapis.com/upload/resumable/session_abc" },
+        });
+      }
+      if (u === "https://www.googleapis.com/upload/resumable/session_abc") {
+        return new Response(JSON.stringify({ id: "yt_resumable_77" }), { status: 200 });
+      }
+      throw new Error("Unexpected URL: " + u);
+    }) as any;
+
+    try {
+      const res = await publishToYouTube(
+        { accessToken: "yt_tok" },
+        {
+          title: "Short desde Blob",
+          description: "Desc",
+          videoUrl: "https://test.public.blob.vercel-storage.com/clip.mp4",
+        }
+      );
+      assert.equal(res.publicationId, "yt_resumable_77");
+      assert.equal(res.url, "https://www.youtube.com/watch?v=yt_resumable_77");
+      assert.equal(calls.length, 3);
+      assert.equal(calls[1].headers["X-Upload-Content-Length"], String(videoData.length));
+      assert.deepEqual(Buffer.from(calls[2].body as Uint8Array), videoData);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("sends multi-chunk TikTok FILE_UPLOAD from videoUrl", async () => {
+    const { publishToTikTok, computeTikTokChunkPlan } = await importApi("social/tiktok.ts");
+    assert.deepEqual(computeTikTokChunkPlan(25, 10), { chunkSize: 10, totalChunkCount: 2 });
+
+    const videoData = Buffer.alloc(25, 0x5a);
+    const origFetch = globalThis.fetch;
+    const putRanges: string[] = [];
+
+    globalThis.fetch = (async (url: any, init: any = {}) => {
+      const u = String(url);
+      if (u === "https://test.public.blob.vercel-storage.com/tt.mp4") {
+        return new Response(videoData, { status: 200, headers: { "content-type": "video/mp4" } });
+      }
+      if (u.includes("/video/init/")) {
+        const payload = JSON.parse(init.body);
+        assert.equal(payload.source_info.video_size, 25);
+        assert.equal(payload.source_info.chunk_size, 10);
+        assert.equal(payload.source_info.total_chunk_count, 2);
+        return new Response(
+          JSON.stringify({ data: { upload_url: "https://upload.tiktok.test/multi", publish_id: "tt_multi_1" } }),
+          { status: 200 }
+        );
+      }
+      if (u === "https://upload.tiktok.test/multi") {
+        putRanges.push(init.headers["Content-Range"]);
+        return new Response("", { status: 201 });
+      }
+      if (u.includes("/status/fetch/")) {
+        return new Response(JSON.stringify({ data: { status: "PUBLISH_COMPLETE" } }), { status: 200 });
+      }
+      throw new Error("Unexpected URL: " + u);
+    }) as any;
+
+    try {
+      const res = await publishToTikTok(
+        { accessToken: "tt_tok" },
+        {
+          title: "TikTok Multi",
+          videoUrl: "https://test.public.blob.vercel-storage.com/tt.mp4",
+          maxChunkSize: 10,
+        }
+      );
+      assert.equal(res.publicationId, "tt_multi_1");
+      assert.deepEqual(putRanges, ["bytes 0-9/25", "bytes 10-24/25"]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("returns 503 on Vercel Blob upload-token when BLOB_READ_WRITE_TOKEN is unset", async () => {
+    const prev = process.env.BLOB_READ_WRITE_TOKEN;
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    try {
+      const { handleUploadToken } = await importApi("routes/media.ts");
+      const res = makeMockRes();
+      await handleUploadToken({ headers: {}, body: {} } as any, res);
+      assert.equal(res._status, 503);
+      assert.match(res._body.error, /BLOB_READ_WRITE_TOKEN/);
+    } finally {
+      if (prev) process.env.BLOB_READ_WRITE_TOKEN = prev;
+    }
+  });
+
   it("sends exact video_size === chunk_size and POST /status/fetch/ for TikTok", async () => {
     const { publishToTikTok } = await importApi("social/tiktok.ts");
     const rawBytes = Buffer.from([1, 2, 3, 4, 5, 6, 7]);

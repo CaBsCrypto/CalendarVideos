@@ -22,6 +22,7 @@ function rowToItem(r: any) {
     body: r.body,
     imagePrompt: r.image_prompt ?? undefined,
     imageBytes: r.image_bytes ?? undefined,
+    videoUrl: r.video_url ?? undefined,
     tips: r.tips ?? [],
     titleOptions: r.title_options ?? [],
     isLocked: r.is_locked ?? false,
@@ -137,20 +138,21 @@ export const handleItems: Handler = async (req, res) => {
   if (req.method === "POST") {
     const i = req.body;
     if (!i?.id) { res.status(400).json({ error: "Falta id del item" }); return; }
-    const saved = await sql`
+
+    const upsertItem = () => sql`
       INSERT INTO content_items (id, user_id, title, idea, platform, format, tone, framework, date, time, status, body,
-        image_prompt, image_bytes, tips, title_options, is_locked, reach_estimate, likes_estimate, shares_estimate,
+        image_prompt, image_bytes, video_url, tips, title_options, is_locked, reach_estimate, likes_estimate, shares_estimate,
         assigned_to, comments, channel_id, sort_order, tags, publication_checklist, updated_at)
       VALUES (${i.id}, ${userId}, ${i.title || ""}, ${i.idea || ""}, ${i.platform || "linkedin"}, ${i.format || "post"},
         ${i.tone || ""}, ${i.framework || ""}, ${i.date || ""}, ${i.time ?? "10:00"}, ${i.status || "idea"}, ${i.body || ""},
-        ${i.imagePrompt ?? null}, ${i.imageBytes ?? null}, ${JSON.stringify(i.tips ?? [])}, ${JSON.stringify(i.titleOptions ?? [])},
+        ${i.imagePrompt ?? null}, ${i.imageBytes ?? null}, ${i.videoUrl ?? null}, ${JSON.stringify(i.tips ?? [])}, ${JSON.stringify(i.titleOptions ?? [])},
         ${i.isLocked ?? false}, ${i.reachEstimate ?? null}, ${i.likesEstimate ?? null}, ${i.sharesEstimate ?? null},
         ${i.assignedTo ?? null}, ${JSON.stringify(i.comments ?? [])}, ${i.channelId ?? null}, ${i.order ?? 0},
         ${JSON.stringify(i.tags ?? [])}, ${JSON.stringify(i.publicationChecklist ?? {})}, now())
       ON CONFLICT (id) DO UPDATE SET
         title = EXCLUDED.title, idea = EXCLUDED.idea, platform = EXCLUDED.platform, format = EXCLUDED.format,
         tone = EXCLUDED.tone, framework = EXCLUDED.framework, date = EXCLUDED.date, time = EXCLUDED.time, status = EXCLUDED.status,
-        body = EXCLUDED.body, image_prompt = EXCLUDED.image_prompt, image_bytes = EXCLUDED.image_bytes,
+        body = EXCLUDED.body, image_prompt = EXCLUDED.image_prompt, image_bytes = EXCLUDED.image_bytes, video_url = EXCLUDED.video_url,
         tips = EXCLUDED.tips, title_options = EXCLUDED.title_options, is_locked = EXCLUDED.is_locked,
         reach_estimate = EXCLUDED.reach_estimate, likes_estimate = EXCLUDED.likes_estimate,
         shares_estimate = EXCLUDED.shares_estimate, assigned_to = EXCLUDED.assigned_to, comments = EXCLUDED.comments,
@@ -158,6 +160,20 @@ export const handleItems: Handler = async (req, res) => {
         publication_checklist = EXCLUDED.publication_checklist, updated_at = now()
       WHERE content_items.user_id = ${userId}
       RETURNING id`;
+
+    let saved;
+    try {
+      saved = await upsertItem();
+    } catch (err: any) {
+      // Auto-migración segura si la BD Neon en producción aún no tiene la columna video_url
+      if (err?.code === "42703" || String(err?.message || "").includes("video_url")) {
+        await sql`ALTER TABLE content_items ADD COLUMN IF NOT EXISTS video_url TEXT`;
+        saved = await upsertItem();
+      } else {
+        throw err;
+      }
+    }
+
     if (saved.length === 0) {
       res.status(403).json({ error: "No tienes permiso para modificar este item." });
       return;

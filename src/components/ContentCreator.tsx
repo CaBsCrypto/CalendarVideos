@@ -35,7 +35,7 @@ import {
   Zap
 } from "lucide-react";
 
-import { api, apiFetch, createUniqueId } from "../api-client";
+import { api, apiFetch, createUniqueId, promoteDataUrlToBlob, uploadMediaToBlob } from "../api-client";
 import { addPublishingLog } from "./UploadLogViewer";
 
 import { PLATFORM_CHECKLISTS, CONTENT_TEMPLATES } from "../constants/content-presets";
@@ -108,6 +108,8 @@ export default function ContentCreator({
   const [keywordsAnalysisError, setKeywordsAnalysisError] = useState<string | null>(null);
   const [imagePrompt, setImagePrompt] = useState("");
   const [imageUrl, setImageUrl] = useState("");
+  const [videoUrl, setVideoUrl] = useState("");
+  const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
   const [tips, setTips] = useState<string[]>([]);
 
   // States for Gemini Tag Suggestions before saving
@@ -403,6 +405,7 @@ export default function ContentCreator({
       setTitleOptions(activeItem.titleOptions || []);
       setImagePrompt(activeItem.imagePrompt || "");
       setImageUrl(activeItem.imageBytes || "");
+      setVideoUrl(activeItem.videoUrl || "");
       setTips(activeItem.tips || []);
       setStatus(activeItem.status);
       setScheduledTime(activeItem.time || "10:00");
@@ -427,6 +430,7 @@ export default function ContentCreator({
       setFormat("thread");
       setTone("Educativo y Práctico");
       setScheduledTime("10:00");
+      setVideoUrl("");
       setFrameworkId("aida");
       setCustomInstructions("");
       setBody("");
@@ -702,6 +706,7 @@ export default function ContentCreator({
       body,
       imagePrompt,
       imageBytes: imageUrl,
+      videoUrl: videoUrl || undefined,
       tips,
       titleOptions,
       reachEstimate: reachEstimate === "" ? undefined : Number(reachEstimate),
@@ -735,6 +740,7 @@ export default function ContentCreator({
       body,
       imagePrompt,
       imageBytes: imageUrl,
+      videoUrl: videoUrl || undefined,
       tips,
       titleOptions,
       reachEstimate: reachEstimate === "" ? undefined : Number(reachEstimate),
@@ -899,6 +905,7 @@ export default function ContentCreator({
       body,
       imagePrompt,
       imageBytes: imageUrl,
+      videoUrl: videoUrl || undefined,
       tips,
       titleOptions,
       reachEstimate: reachEstimate === "" ? undefined : Number(reachEstimate),
@@ -3778,6 +3785,51 @@ export default function ContentCreator({
             )}
           </div>
 
+          {/* ADJUNTO DE VIDEO (VERCEL BLOB) PARA YOUTUBE / TIKTOK / INSTAGRAM */}
+          {(platform === "youtube" || platform === "tiktok" || platform === "instagram") && (
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3.5 text-left flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-zinc-900 flex items-center gap-1.5">
+                  <Video size={13} className="text-indigo-600" />
+                  Video / Reel (Vercel Blob)
+                </span>
+                <label className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-extrabold text-[10px] rounded-lg cursor-pointer">
+                  <span>{videoUploadPct !== null ? `Subiendo ${videoUploadPct}%` : videoUrl ? "Cambiar video" : "Subir MP4/MOV"}</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      if (!currentUser) {
+                        alert("Inicia sesión con Privy para subir videos a Vercel Blob.");
+                        return;
+                      }
+                      setVideoUploadPct(1);
+                      try {
+                        const blob = await uploadMediaToBlob(file, { onProgress: setVideoUploadPct });
+                        setVideoUrl(blob.url);
+                        setLocalFeedback("☁️ Video subido a Vercel Blob. Guarda el post para programar con Cron.");
+                      } catch (err: any) {
+                        alert(`No se pudo subir el video: ${err.message}`);
+                      } finally {
+                        setVideoUploadPct(null);
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+              <input
+                type="url"
+                value={videoUrl}
+                onChange={(e) => setVideoUrl(e.target.value)}
+                placeholder="https://...public.blob.vercel-storage.com/video.mp4"
+                className="w-full text-[10.5px] font-mono bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-1.5 focus:bg-white focus:ring-1 focus:ring-indigo-500 focus:outline-none"
+              />
+            </div>
+          )}
+
           {/* GUARDAR CAMBIOS */}
           <div className="flex flex-col gap-2.5">
             {activeItem && (
@@ -3809,10 +3861,24 @@ export default function ContentCreator({
                       // Si el usuario está autenticado, el backend resuelve y descifra sus credenciales
                       // directamente desde Neon (sin fallback silencioso a token DEMO).
                       const mediaPayload: Record<string, string | undefined> = {};
-                      if (platform === "instagram" && imageUrl && /^https?:\/\//i.test(imageUrl)) {
-                        mediaPayload.imageUrl = imageUrl;
-                      } else if ((platform === "youtube" || platform === "tiktok") && activeItem.videoBytes) {
-                        mediaPayload.videoBytes = activeItem.videoBytes;
+                      if (platform === "instagram") {
+                        if (videoUrl && /^https?:\/\//i.test(videoUrl)) {
+                          mediaPayload.videoUrl = videoUrl;
+                        } else if (imageUrl && /^https?:\/\//i.test(imageUrl)) {
+                          mediaPayload.imageUrl = imageUrl;
+                        } else if (activeUser && imageUrl && /^data:image\//i.test(imageUrl)) {
+                          try {
+                            const promoted = await promoteDataUrlToBlob(imageUrl, `ig-${activeItem.id}.png`);
+                            mediaPayload.imageUrl = promoted.url;
+                            setImageUrl(promoted.url);
+                          } catch {}
+                        }
+                      } else if (platform === "youtube" || platform === "tiktok") {
+                        if (videoUrl && /^https?:\/\//i.test(videoUrl)) {
+                          mediaPayload.videoUrl = videoUrl;
+                        } else if (activeItem.videoBytes) {
+                          mediaPayload.videoBytes = activeItem.videoBytes;
+                        }
                       }
 
                       const response = await apiFetch("/api/publish-content", {

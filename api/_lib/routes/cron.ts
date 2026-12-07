@@ -106,13 +106,13 @@ export async function handleCronPublishDue(req: VercelRequest, res: VercelRespon
     const videoUrl = isPublicHttpUrl(item.video_url) ? item.video_url : undefined;
     const imageUrl = !videoUrl && isPublicHttpUrl(item.image_bytes) ? item.image_bytes : undefined;
 
-    if ((platform === "youtube" || platform === "tiktok") && !videoBytes) {
+    if ((platform === "youtube" || platform === "tiktok") && !videoUrl && !videoBytes) {
       results.push({
         itemId: id,
         title,
         platform,
         status: "skipped",
-        message: `${platform} requiere archivo de video (videoBytes); las imágenes no son válidas en cron`,
+        message: `${platform} requiere un video subido (videoUrl en Vercel Blob o videoBytes); las imágenes no son válidas en cron`,
       });
       continue;
     }

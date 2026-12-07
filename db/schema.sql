@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS content_items (
   body                 TEXT NOT NULL DEFAULT '',
   image_prompt         TEXT,
   image_bytes          TEXT,
+  video_url            TEXT,
   tips                 JSONB NOT NULL DEFAULT '[]'::jsonb,
   title_options        JSONB NOT NULL DEFAULT '[]'::jsonb,
   is_locked            BOOLEAN NOT NULL DEFAULT false,
@@ -119,3 +120,4 @@ CREATE INDEX IF NOT EXISTS idx_publishing_logs_user ON publishing_logs(user_id);
 
 -- Migraciones idempotentes para tablas existentes
 ALTER TABLE content_items ADD COLUMN IF NOT EXISTS time TEXT NOT NULL DEFAULT '10:00';
+ALTER TABLE content_items ADD COLUMN IF NOT EXISTS video_url TEXT;

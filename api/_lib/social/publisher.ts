@@ -102,14 +102,15 @@ export async function publishToSocialPlatform(
         isDemo: true,
       };
     }
-    if (!input.videoBytes) {
+    if (!input.videoUrl && !input.videoBytes) {
       throw new Error(
-        "YouTube requiere el campo 'videoBytes' (archivo de video en base64) para subir un video."
+        "YouTube requiere 'videoUrl' (Vercel Blob) o 'videoBytes' (base64) para subir un video."
       );
     }
     return publishToYouTube(credentials as YouTubeCredentials, {
       title: title || "Video sin título",
       description: body || "",
+      videoUrl: input.videoUrl,
       videoBytes: input.videoBytes,
       mimeType: input.videoMimeType || "video/mp4",
       privacyStatus: "private",
@@ -130,14 +131,15 @@ export async function publishToSocialPlatform(
         isDemo: true,
       };
     }
-    if (!input.videoBytes) {
+    if (!input.videoUrl && !input.videoBytes) {
       throw new Error(
-        "TikTok requiere el campo 'videoBytes' (archivo de video en base64) para subir un video."
+        "TikTok requiere 'videoUrl' (Vercel Blob) o 'videoBytes' (base64) para subir un video."
       );
     }
     return publishToTikTok(credentials as TikTokCredentials, {
       title: title || "Video sin título",
       description: body || "",
+      videoUrl: input.videoUrl,
       videoBytes: input.videoBytes,
       mimeType: input.videoMimeType || "video/mp4",
       privacyLevel: "SELF_ONLY",

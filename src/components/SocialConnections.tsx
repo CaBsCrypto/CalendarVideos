@@ -26,7 +26,7 @@ import {
   Activity,
   CloudUpload
 } from "lucide-react";
-import { api, apiFetch, createUniqueId } from "../api-client";
+import { api, apiFetch, createUniqueId, promoteDataUrlToBlob, uploadMediaToBlob } from "../api-client";
 import UploadLogViewer, { addPublishingLog } from "./UploadLogViewer";
 
 interface SocialConnectionsProps {
@@ -72,22 +72,61 @@ export default function SocialConnections({
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [isPublishingSelected, setIsPublishingSelected] = useState(false);
 
-  // Adjuntos temporales por post para publicación real desde la cola
-  // (video local <= 3 MB para YouTube/TikTok, o URL pública HTTPS para Instagram)
+  // Adjuntos temporales y progreso de subida a Vercel Blob por post
   const [itemVideoAttachments, setItemVideoAttachments] = useState<Record<string, { dataUrl: string; mimeType: string; name: string }>>({});
   const [itemPublicMediaUrls, setItemPublicMediaUrls] = useState<Record<string, string>>({});
+  const [uploadProgressByItem, setUploadProgressByItem] = useState<Record<string, number>>({});
 
-  const MAX_VIDEO_BYTES = 3 * 1024 * 1024; // ~3 MB (4 MB base64 = límite Vercel Serverless)
+  const MAX_FALLBACK_BASE64_BYTES = 3 * 1024 * 1024; // 3 MB si no hay Blob (modo invitado/local)
+  const MAX_BLOB_VIDEO_BYTES = 250 * 1024 * 1024; // 250 MB con Vercel Blob client upload
 
-  const handleAttachVideoFile = (itemId: string, file: File | null) => {
+  const handleAttachVideoFile = async (item: ContentItem, file: File | null) => {
     if (!file) return;
     if (!file.type.startsWith("video/")) {
       setToast({ message: "⚠️ Selecciona un archivo de video válido (MP4, WebM, MOV).", type: "info" });
       return;
     }
-    if (file.size > MAX_VIDEO_BYTES) {
+
+    // 1) Si hay sesión Privy, subimos directo a Vercel Blob (hasta 250 MB) y persistimos `videoUrl`
+    if (currentUser) {
+      if (file.size > MAX_BLOB_VIDEO_BYTES) {
+        setToast({ message: "⚠️ El video supera los 250 MB máximos soportados.", type: "info" });
+        return;
+      }
+      setUploadProgressByItem((prev) => ({ ...prev, [item.id]: 1 }));
+      try {
+        const blob = await uploadMediaToBlob(file, {
+          onProgress: (pct) => setUploadProgressByItem((prev) => ({ ...prev, [item.id]: pct })),
+        });
+        onSaveItem({ ...item, videoUrl: blob.url });
+        setToast({
+          message: `☁️ Video "${file.name}" subido a Vercel Blob. Listo para publicar y para Cron.`,
+          type: "success",
+        });
+        setServerLogs((prev) => [...prev, `[BLOB] Video subido para "${item.title}": ${blob.url}`]);
+        return;
+      } catch (err: any) {
+        console.warn("Subida a Vercel Blob no disponible, intentando fallback local:", err);
+        if (file.size > MAX_FALLBACK_BASE64_BYTES) {
+          setToast({
+            message: `⚠️ No se pudo subir a Vercel Blob (${err.message}). Para videos >3 MB activa Vercel Blob (BLOB_READ_WRITE_TOKEN).`,
+            type: "info",
+          });
+          return;
+        }
+      } finally {
+        setUploadProgressByItem((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+      }
+    }
+
+    // 2) Fallback local en base64 para clips cortos <= 3 MB
+    if (file.size > MAX_FALLBACK_BASE64_BYTES) {
       setToast({
-        message: "⚠️ El video supera los 3 MB (límite de subida directa en Vercel). Comprímelo o usa un clip corto.",
+        message: "⚠️ Inicia sesión y activa Vercel Blob para subir videos >3 MB (límite de subida local).",
         type: "info",
       });
       return;
@@ -97,12 +136,50 @@ export default function SocialConnections({
       if (typeof reader.result === "string") {
         setItemVideoAttachments((prev) => ({
           ...prev,
-          [itemId]: { dataUrl: reader.result as string, mimeType: file.type || "video/mp4", name: file.name },
+          [item.id]: { dataUrl: reader.result as string, mimeType: file.type || "video/mp4", name: file.name },
         }));
-        setToast({ message: `🎬 Video "${file.name}" adjuntado y listo para publicar.`, type: "success" });
+        setToast({ message: `🎬 Video "${file.name}" adjuntado en sesión local (≤3 MB).`, type: "success" });
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleUploadInstagramMedia = async (item: ContentItem, file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
+      setToast({ message: "⚠️ Selecciona una imagen (JPG/PNG/WebP) o un Reel (MP4/MOV).", type: "info" });
+      return;
+    }
+    if (!currentUser) {
+      setToast({
+        message: "⚠️ Inicia sesión con Privy para subir archivos a Vercel Blob y obtener una URL pública HTTPS para Instagram.",
+        type: "info",
+      });
+      return;
+    }
+
+    setUploadProgressByItem((prev) => ({ ...prev, [item.id]: 1 }));
+    try {
+      const blob = await uploadMediaToBlob(file, {
+        onProgress: (pct) => setUploadProgressByItem((prev) => ({ ...prev, [item.id]: pct })),
+      });
+      const isVideo = file.type.startsWith("video/");
+      onSaveItem(isVideo ? { ...item, videoUrl: blob.url } : { ...item, imageBytes: blob.url });
+      setItemPublicMediaUrls((prev) => ({ ...prev, [item.id]: blob.url }));
+      setToast({
+        message: `☁️ ${isVideo ? "Reel" : "Imagen"} subido a Vercel Blob con URL pública lista para Instagram.`,
+        type: "success",
+      });
+      setServerLogs((prev) => [...prev, `[BLOB] Media de Instagram listo: ${blob.url}`]);
+    } catch (err: any) {
+      setToast({ message: `⚠️ Error subiendo a Vercel Blob: ${err.message}`, type: "info" });
+    } finally {
+      setUploadProgressByItem((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+    }
   };
   
   // Real-time server upload simulation log
@@ -326,7 +403,22 @@ export default function SocialConnections({
       const overridePublicUrl = (itemPublicMediaUrls[item.id] || "").trim();
 
       if (item.platform === "instagram") {
-        const candidateUrl = overridePublicUrl || item.videoUrl || (item.imageBytes && /^https?:\/\//i.test(item.imageBytes) ? item.imageBytes : "");
+        let candidateUrl =
+          overridePublicUrl ||
+          item.videoUrl ||
+          (item.imageBytes && /^https?:\/\//i.test(item.imageBytes) ? item.imageBytes : "");
+
+        // Si el post tiene imagen base64 y el usuario está autenticado, promovemos automáticamente a Vercel Blob
+        if (!candidateUrl && currentUser && item.imageBytes && /^data:image\//i.test(item.imageBytes)) {
+          try {
+            const promoted = await promoteDataUrlToBlob(item.imageBytes, `ig-${item.id}.png`);
+            candidateUrl = promoted.url;
+            onSaveItem({ ...item, imageBytes: promoted.url });
+          } catch (promoErr) {
+            console.warn("No se pudo promover imagen base64 a Vercel Blob:", promoErr);
+          }
+        }
+
         if (candidateUrl && /^https?:\/\//i.test(candidateUrl)) {
           if (/\.(mp4|mov|webm)(\?.*)?$/i.test(candidateUrl) || (item.videoUrl && candidateUrl === item.videoUrl)) {
             mediaPayload.videoUrl = candidateUrl;
@@ -335,7 +427,9 @@ export default function SocialConnections({
           }
         }
       } else if (item.platform === "youtube" || item.platform === "tiktok") {
-        if (attachedVideo) {
+        if (item.videoUrl && /^https?:\/\//i.test(item.videoUrl)) {
+          mediaPayload.videoUrl = item.videoUrl;
+        } else if (attachedVideo) {
           mediaPayload.videoBytes = attachedVideo.dataUrl;
           mediaPayload.videoMimeType = attachedVideo.mimeType;
         } else if (item.videoBytes) {
@@ -1201,43 +1295,63 @@ export default function SocialConnections({
                           {item.body || "Sin cuerpo de texto."}
                         </div>
 
-                        {/* Adjunto multimedia requerido para YouTube/TikTok (video) o Instagram (URL pública) */}
+                        {/* Adjunto multimedia para YouTube/TikTok (Vercel Blob hasta 250 MB o local <=3 MB) */}
                         {item.status !== "published" && (item.platform === "youtube" || item.platform === "tiktok") && (
                           <div
                             onClick={(e) => e.stopPropagation()}
                             className="flex items-center justify-between gap-2 bg-white border border-zinc-200 rounded-xl px-2.5 py-1.5 text-[10px]"
                           >
                             <span className="text-zinc-600 font-bold truncate">
-                              {itemVideoAttachments[item.id]
-                                ? `🎬 ${itemVideoAttachments[item.id].name}`
-                                : "🎬 Adjuntar video MP4/WebM (≤3 MB)"}
+                              {uploadProgressByItem[item.id] !== undefined
+                                ? `☁️ Subiendo video... ${uploadProgressByItem[item.id]}%`
+                                : item.videoUrl
+                                  ? "☁️ Video listo en Vercel Blob"
+                                  : itemVideoAttachments[item.id]
+                                    ? `🎬 ${itemVideoAttachments[item.id].name}`
+                                    : currentUser
+                                      ? "🎬 Subir video MP4/WebM/MOV (≤250 MB)"
+                                      : "🎬 Adjuntar video MP4/WebM (≤3 MB)"}
                             </span>
                             <label className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-extrabold rounded-lg cursor-pointer shrink-0">
-                              <span>{itemVideoAttachments[item.id] ? "Cambiar" : "Elegir"}</span>
+                              <span>{item.videoUrl || itemVideoAttachments[item.id] ? "Cambiar" : "Subir"}</span>
                               <input
                                 type="file"
                                 accept="video/mp4,video/webm,video/quicktime"
                                 className="hidden"
-                                onChange={(e) => handleAttachVideoFile(item.id, e.target.files?.[0] || null)}
+                                onChange={(e) => handleAttachVideoFile(item, e.target.files?.[0] || null)}
                               />
                             </label>
                           </div>
                         )}
 
                         {item.status !== "published" && item.platform === "instagram" && (
-                          <div onClick={(e) => e.stopPropagation()} className="flex flex-col gap-1">
+                          <div onClick={(e) => e.stopPropagation()} className="flex items-center gap-1.5">
                             <input
                               type="url"
                               value={
                                 itemPublicMediaUrls[item.id] ??
+                                item.videoUrl ??
                                 (item.imageBytes && /^https?:\/\//i.test(item.imageBytes) ? item.imageBytes : "")
                               }
                               onChange={(e) =>
                                 setItemPublicMediaUrls((prev) => ({ ...prev, [item.id]: e.target.value }))
                               }
-                              placeholder="URL pública HTTPS de imagen o video (.mp4) para Instagram..."
-                              className="w-full text-[10px] font-mono bg-white border border-zinc-200 rounded-xl px-2.5 py-1.5 focus:ring-1 focus:ring-indigo-500 focus:outline-none"
+                              placeholder="URL pública HTTPS o sube foto/Reel →"
+                              className="flex-1 min-w-0 text-[10px] font-mono bg-white border border-zinc-200 rounded-xl px-2.5 py-1.5 focus:ring-1 focus:ring-indigo-500 focus:outline-none"
                             />
+                            <label className="px-2 py-1.5 bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border border-fuchsia-200 font-extrabold text-[10px] rounded-xl cursor-pointer shrink-0">
+                              <span>
+                                {uploadProgressByItem[item.id] !== undefined
+                                  ? `${uploadProgressByItem[item.id]}%`
+                                  : "Subir ☁️"}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
+                                className="hidden"
+                                onChange={(e) => handleUploadInstagramMedia(item, e.target.files?.[0] || null)}
+                              />
+                            </label>
                           </div>
                         )}
 

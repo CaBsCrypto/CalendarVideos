@@ -1,5 +1,7 @@
 /**
  * Publicación real en YouTube mediante YouTube Data API v3.
+ * - Si llega `videoUrl` (ej. Vercel Blob): usa Resumable Upload API (soporta videos grandes).
+ * - Si llega `videoBytes` (base64): usa `multipart/related` binario con Buffer.concat.
  * Requiere un accessToken OAuth2 con scope https://www.googleapis.com/auth/youtube.upload
  */
 
@@ -15,6 +17,16 @@ export interface PublishResult {
   publicationId: string;
   url?: string;
   details: string;
+}
+
+function isPublicHttpUrl(value?: string): value is string {
+  if (!value) return false;
+  try {
+    const u = new URL(value.trim());
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
 }
 
 async function readYouTubeError(response: Response): Promise<string> {
@@ -54,22 +66,67 @@ export function buildYouTubeMultipartBody(
   return Buffer.concat([preamble, videoBuffer, epilogue]);
 }
 
+async function uploadViaResumable(
+  accessToken: string,
+  metadata: Record<string, unknown>,
+  videoBuffer: Buffer,
+  mimeType: string
+): Promise<string> {
+  // Paso 1: iniciar sesión resumable para obtener la URL de carga en header Location
+  const initRes = await fetch(`${YOUTUBE_UPLOAD_URL}?uploadType=resumable&part=snippet,status`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Length": String(videoBuffer.length),
+      "X-Upload-Content-Type": mimeType,
+    },
+    body: JSON.stringify(metadata),
+  });
+
+  if (!initRes.ok) {
+    const detail = await readYouTubeError(initRes);
+    throw new Error(`YouTube rechazó iniciar subida resumable (HTTP ${initRes.status}): ${detail}`);
+  }
+
+  const uploadUrl = initRes.headers.get("location");
+  if (!uploadUrl) {
+    throw new Error("YouTube no devolvió header 'Location' para la subida resumable.");
+  }
+
+  // Paso 2: subir el binario del video al endpoint resumable
+  const putRes = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Type": mimeType,
+      "Content-Length": String(videoBuffer.length),
+    },
+    body: new Uint8Array(videoBuffer),
+  });
+
+  if (!putRes.ok) {
+    const detail = await readYouTubeError(putRes);
+    throw new Error(`YouTube rechazó la carga binaria (HTTP ${putRes.status}): ${detail}`);
+  }
+
+  const data = await putRes.json();
+  const videoId: string = data?.id;
+  if (!videoId) {
+    throw new Error("YouTube no devolvió un id de video tras la subida resumable.");
+  }
+  return videoId;
+}
+
 /**
- * Sube un video a YouTube.
- *
- * @param credentials.accessToken Token OAuth2 con scope youtube.upload
- * @param options.title Título del video
- * @param options.description Descripción
- * @param options.videoBytes Video en base64 (acepta con o sin prefijo data:video/...;base64,)
- * @param options.mimeType Tipo MIME del video (default: video/mp4)
- * @param options.privacyStatus public | private | unlisted (default: private)
+ * Sube un video a YouTube desde `videoUrl` (Vercel Blob / HTTPS) o `videoBytes` (base64).
  */
 export async function publishToYouTube(
   credentials: YouTubeCredentials,
   options: {
     title: string;
     description: string;
-    videoBytes: string;
+    videoBytes?: string;
+    videoUrl?: string;
     mimeType?: string;
     privacyStatus?: "public" | "private" | "unlisted";
   }
@@ -80,12 +137,54 @@ export async function publishToYouTube(
 
   const title = (options?.title ?? "").trim();
   const description = (options?.description ?? "").trim();
-  const rawVideo = options?.videoBytes?.trim() || "";
   if (!title) throw new Error("El título del video no puede estar vacío.");
-  if (!rawVideo) throw new Error("El video no puede estar vacío.");
+
+  const privacyStatus = options?.privacyStatus || "private";
+  const metadata = {
+    snippet: { title, description },
+    status: { privacyStatus },
+  };
+
+  // Camino A: URL pública de video (Vercel Blob / CDN) → Resumable Upload API
+  if (options?.videoUrl?.trim()) {
+    if (!isPublicHttpUrl(options.videoUrl)) {
+      throw new Error("La videoUrl de YouTube debe ser una URL HTTP/HTTPS válida.");
+    }
+    const mediaRes = await fetch(options.videoUrl.trim());
+    if (!mediaRes.ok) {
+      throw new Error(`No se pudo descargar el video desde videoUrl (HTTP ${mediaRes.status}).`);
+    }
+    const headerMime = mediaRes.headers.get("content-type")?.split(";")[0]?.trim();
+    if (headerMime && headerMime.startsWith("image/")) {
+      throw new Error("YouTube requiere un archivo de video, no una imagen.");
+    }
+    const videoBuffer = Buffer.from(await mediaRes.arrayBuffer());
+    if (videoBuffer.length === 0) {
+      throw new Error("El video descargado desde videoUrl está vacío.");
+    }
+    const mimeType = options?.mimeType || headerMime || "video/mp4";
+    const videoId = await uploadViaResumable(
+      credentials.accessToken.trim(),
+      metadata,
+      videoBuffer,
+      mimeType
+    );
+
+    return {
+      publicationId: videoId,
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      details: `Video subido a YouTube vía Resumable Upload con id ${videoId} (privacidad: ${privacyStatus}).`,
+    };
+  }
+
+  // Camino B: videoBytes en base64 → Multipart Upload API
+  const rawVideo = options?.videoBytes?.trim() || "";
+  if (!rawVideo) {
+    throw new Error("YouTube requiere 'videoUrl' (Vercel Blob) o 'videoBytes' (base64) para subir un video.");
+  }
   if (/^data:image\//i.test(rawVideo) || /^https?:\/\//i.test(rawVideo)) {
     throw new Error(
-      "YouTube requiere bytes de video en base64 (video/mp4, video/webm, etc.), no una imagen ni una URL."
+      "YouTube requiere bytes de video en base64 (video/mp4, video/webm) o el campo 'videoUrl'."
     );
   }
 
@@ -98,14 +197,7 @@ export async function publishToYouTube(
   }
 
   const mimeType = options?.mimeType || detectedMime || "video/mp4";
-  const privacyStatus = options?.privacyStatus || "private";
-
   const boundary = `calendar_videos_boundary_${Date.now()}`;
-  const metadata = {
-    snippet: { title, description },
-    status: { privacyStatus },
-  };
-
   const bodyBuffer = buildYouTubeMultipartBody(boundary, metadata, videoBuffer, mimeType);
 
   const res = await fetch(`${YOUTUBE_UPLOAD_URL}?uploadType=multipart&part=snippet,status`, {

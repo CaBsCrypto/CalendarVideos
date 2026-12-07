@@ -34,6 +34,7 @@ api/
       ai-media.ts     → imágenes, memes y transcripción Whisper
       ai-insights.ts  → tono, SEO, tendencias, recomendaciones y KPIs
       publish.ts      → publicación manual autenticada con descifrado server-side
+      media.ts        → subidas directas a Vercel Blob (/api/upload-token y /api/upload-media)
       data.ts         → CRUD aislado por usuario (items, versiones, assets, canales, equipo, cuentas, logs)
       cron.ts         → auto-publicación programada por zona horaria IANA
       schema.ts       → ejecución idempotente del DDL vía /api/run-schema
@@ -76,6 +77,7 @@ src/
    - `CRON_SECRET` → secreto aleatorio para proteger `/api/cron/publish-due` y `/api/run-schema`
    - `CREDENTIALS_ENCRYPTION_KEY` → clave secreta para cifrar credenciales sociales en Neon (AES-256-GCM)
    - `DEFAULT_TIMEZONE` → zona horaria IANA para el cron (ej. `America/Argentina/Buenos_Aires`, default `UTC`)
+   - `BLOB_READ_WRITE_TOKEN` → Vercel → Storage → Create → Blob (habilita videos hasta 250 MB y URLs públicas HTTPS para Instagram/YouTube/TikTok)
 
 3. **Crear las tablas** (una sola vez):
    ```bash

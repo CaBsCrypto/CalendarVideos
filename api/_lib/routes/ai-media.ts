@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { chatJson, generateImage, transcribeAudio } from "../openrouter.js";
 import { generateLocalImageFallback } from "../fallbacks.js";
 import { resolveAiAccess } from "../auth.js";
+import { blobAvailable, uploadDataUrlToBlob } from "./media.js";
 
 type Handler = (req: VercelRequest, res: VercelResponse) => Promise<void>;
 
@@ -76,7 +77,15 @@ export const handleGenerateImage: Handler = async (req, res) => {
     if (!access.useExternalAi) {
       throw new Error("Sesión requerida para generación de imágenes con IA (usando SVG local).");
     }
-    const imageUrl = await generateImage({ prompt, aspectRatio: aspectRatio || "1:1" });
+    let imageUrl = await generateImage({ prompt, aspectRatio: aspectRatio || "1:1" });
+    if (blobAvailable() && access.userId && imageUrl.startsWith("data:image/")) {
+      try {
+        const uploaded = await uploadDataUrlToBlob(imageUrl, { prefix: "ai-images" });
+        imageUrl = uploaded.url;
+      } catch (blobErr: any) {
+        console.warn("⚠️ No se pudo promover imagen IA a Vercel Blob:", blobErr.message);
+      }
+    }
     res.json({ imageUrl });
   } catch (error: any) {
     console.info("ℹ️ Image Generator: fallback SVG local activado. " + error.message);
@@ -104,12 +113,20 @@ export const handleGenerateAdvancedImage: Handler = async (req, res) => {
       ? inputImage.replace(/^data:image\/[\w+.-]+;base64,/, "")
       : undefined;
 
-    const imageUrl = await generateImage({
+    let imageUrl = await generateImage({
       prompt,
       aspectRatio: aspectRatio || "1:1",
       inputImage: cleanBase64,
       inputMimeType: inputMimeType || "image/png",
     });
+    if (blobAvailable() && access.userId && imageUrl.startsWith("data:image/")) {
+      try {
+        const uploaded = await uploadDataUrlToBlob(imageUrl, { prefix: "ai-images" });
+        imageUrl = uploaded.url;
+      } catch (blobErr: any) {
+        console.warn("⚠️ No se pudo promover imagen avanzada IA a Vercel Blob:", blobErr.message);
+      }
+    }
     res.json({ imageUrl });
   } catch (error: any) {
     console.warn("⚠️ Advanced Image falló, usando generador SVG local:", error.message);
